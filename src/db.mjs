@@ -65,7 +65,7 @@ const SERVER_EXTRA_COLS = [
   ['notify_block_role_id', 'TEXT DEFAULT NULL'],
   ['verify_password', 'TEXT DEFAULT NULL'],
   ['kick_deauthorized', 'INTEGER NOT NULL DEFAULT 0'],
-  ['collect_email', 'INTEGER NOT NULL DEFAULT 0'],
+  ['collect_email', 'INTEGER NOT NULL DEFAULT 1'],
   ['auto_backup_enabled', 'INTEGER NOT NULL DEFAULT 0'],
   ['auto_backup_interval', "TEXT NOT NULL DEFAULT 'daily'"],
   ['last_backup_at', 'TEXT DEFAULT NULL']

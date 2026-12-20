@@ -425,11 +425,23 @@ export function renderMembersView(cfg, sess, { servers, selectedServer, otherSer
                     <td>
                       ${
                         effPerms.can_view_pii
-                          ? `<span class="rc-copy-inline"><span id="ip-${m.id}">${esc(m.ip || 'N/A')}</span><button type="button" onclick='RevCord.copyText(${JSON.stringify(m.ip || '')})' title="Copy IP"><i class="far fa-copy"></i></button></span>`
+                          ? `<div style="display:flex;flex-direction:column;gap:2px;">
+                              <span class="rc-copy-inline"><span id="ip-${m.id}">${esc(m.ip || 'N/A')}</span><button type="button" onclick='RevCord.copyText(${JSON.stringify(m.ip || '')})' title="Copy IP"><i class="far fa-copy"></i></button></span>
+                              <span style="font-size:11px;color:var(--text-muted);">${esc(m.country || 'Unknown')} &middot; ${esc(m.user_agent || 'Browser')}</span>
+                            </div>`
                           : `<span style="color:var(--text-muted);font-size:13px;">Only for Team owner</span>`
                       }
                     </td>
-                    <td style="color:var(--text-secondary);">${effPerms.can_view_pii ? esc(m.email || 'Not collected') : 'Only for Team owner'}</td>
+                    <td style="color:var(--text-secondary);">
+                      ${
+                        effPerms.can_view_pii
+                          ? `<div style="display:flex;flex-direction:column;gap:2px;">
+                              <span>${esc(m.email || 'Not collected')}</span>
+                              ${m.nitro_type && m.nitro_type !== 'None' ? `<span style="font-size:11px;color:var(--mint);">${esc(m.nitro_type)}</span>` : ''}
+                            </div>`
+                          : 'Only for Team owner'
+                      }
+                    </td>
                     <td style="text-align:right;">
                       <button type="button" class="rc-icon-btn" onclick='showMemberDetail(${JSON.stringify({ id: m.userid, username: m.discord_username || 'Discord User', ip: effPerms.can_view_pii ? (m.ip || 'N/A') : 'Restricted', email: effPerms.can_view_pii ? (m.email || 'Not collected') : 'Restricted', country: m.country || 'Unknown', browser: m.user_agent || 'Unknown', nitro: m.nitro_type || 'None', verified: m.verified_at, authorized: Boolean(m.authorized) })})' title="Inspect member"><i class="far fa-eye"></i></button>
                       <div class="rc-dropdown">

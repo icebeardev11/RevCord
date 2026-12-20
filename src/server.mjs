@@ -1648,7 +1648,7 @@ export async function handleWebRequest(req, res) {
             client_id: botCfg.clientId,
             redirect_uri: cfg.redirectUri,
             response_type: 'code',
-            scope: srvRow.collect_email ? 'identify email guilds.join' : 'identify guilds.join',
+            scope: Number(srvRow.collect_email) === 0 ? 'identify guilds.join' : 'identify email guilds.join',
             state: sess.oauthState,
           });
           discordOAuthUrl = `https://discord.com/oauth2/authorize?${authParams.toString()}`;
