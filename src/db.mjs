@@ -315,6 +315,9 @@ function ensureSqliteColumn(rawDb, table, col, definition) {
 }
 
 async function createSqliteAdapter() {
+  if (process.env.VERCEL) {
+    throw new Error('PostgreSQL database is not attached yet. Connect Free Prisma/Neon Postgres in Vercel Storage (DATABASE_URL / POSTGRES_URL) and redeploy.');
+  }
   const cfg = getConfig();
   fs.mkdirSync(path.dirname(cfg.sqlitePath), { recursive: true });
 

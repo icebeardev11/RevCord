@@ -372,13 +372,18 @@ export async function handleWebRequest(req, res) {
       return;
     }
 
-    const db = await getDb();
-
     // Lightweight cloud health check (no session allocation)
     if (pathname === '/health' || pathname === '/healthz') {
-      await db.get('SELECT 1');
-      return sendJson(res, { ok: true, service: cfg.appName, db: db.isPg ? 'postgres' : 'sqlite', uptime: Math.round(process.uptime()) });
+      try {
+        const db = await getDb();
+        await db.get('SELECT 1');
+        return sendJson(res, { ok: true, service: cfg.appName, db: db.isPg ? 'postgres' : 'sqlite', uptime: Math.round(process.uptime()) });
+      } catch (dbErr) {
+        return sendJson(res, { ok: false, service: cfg.appName, db: 'unavailable', error: dbErr?.message || String(dbErr) }, 503);
+      }
     }
+
+    const db = await getDb();
 
     // External REST API v1 (Bearer token)
     if (pathname.startsWith('/api/v1/')) {
@@ -2567,7 +2572,18 @@ export async function handleWebRequest(req, res) {
     } catch (err) {
       await logError('WebServer', 'server.request', err?.message || String(err));
       console.error(err);
-      sendHtml(res, renderMessagePage(cfg, 'Server Error', 'An internal error occurred.', true, '/dashboard'), 500);
+      const isDbConfigErr = String(err?.message || '').includes('DATABASE_URL');
+      sendHtml(
+        res,
+        renderMessagePage(
+          cfg,
+          isDbConfigErr ? 'Database Setup Required' : 'Server Error',
+          isDbConfigErr ? err.message : 'An internal error occurred.',
+          true,
+          isDbConfigErr ? '/' : '/dashboard'
+        ),
+        isDbConfigErr ? 503 : 500
+      );
     }
 }
 
