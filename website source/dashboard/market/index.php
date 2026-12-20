@@ -1,6 +1,6 @@
 <?php
-include '../../../includes/connection.php';
-include '../../../includes/functions.php';
+include '../../includes/connection.php';
+include '../../includes/functions.php';
 
 $user = require_auth();
 $username = $user['username'];
