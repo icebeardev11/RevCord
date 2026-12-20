@@ -1,4 +1,8 @@
 window.RevCord = (function () {
+  if (document && document.documentElement) {
+    document.documentElement.classList.add('rc-js-motion');
+  }
+
   function getToastRoot() {
     let root = document.querySelector('.rc-toast-container');
     if (!root) {
@@ -395,6 +399,27 @@ window.RevCord = (function () {
     }
   }
 
+  function updatePullEstimate() {
+    const label = document.getElementById('rcPullEstLabel');
+    if (!label) return;
+    const delay = Math.max(0, Number(document.getElementById('rcPullDelayInput')?.value || 0));
+    const limitVal = Number(document.getElementById('rcPullLimit')?.value || 0);
+    if (delay <= 0) {
+      label.textContent = limitVal > 0
+        ? 'Estimated rate: instant burst for up to ' + limitVal + ' members (respects Discord API limits)'
+        : 'Estimated rate: instant burst (respects Discord API limits)';
+      return;
+    }
+    const count = limitVal > 0 ? limitVal : 100;
+    const totalSec = Math.round(count * (delay + 0.15));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    const estStr = (min > 0 ? min + 'm ' : '') + sec + 's';
+    label.textContent = limitVal > 0
+      ? 'Estimated duration for ' + count + ' members at ' + delay + 's delay: ~' + estStr
+      : 'Pacing: ' + delay + 's delay (~' + estStr + ' per 100 members)';
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     // Sidebar collapse preference
     if (localStorage.getItem('rc_sidebar_collapsed') === '1' && window.innerWidth > 960) {
@@ -524,28 +549,6 @@ window.RevCord = (function () {
       });
     }
 
-  function updatePullEstimate() {
-    const label = document.getElementById('rcPullEstLabel');
-    if (!label) return;
-    const delay = Math.max(0, Number(document.getElementById('rcPullDelayInput')?.value || 0));
-    const limitVal = Number(document.getElementById('rcPullLimit')?.value || 0);
-    if (delay <= 0) {
-      label.textContent = limitVal > 0
-        ? 'Estimated rate: instant burst for up to ' + limitVal + ' members (respects Discord API limits)'
-        : 'Estimated rate: instant burst (respects Discord API limits)';
-      return;
-    }
-    const count = limitVal > 0 ? limitVal : 100;
-    const totalSec = Math.round(count * (delay + 0.15));
-    const min = Math.floor(totalSec / 60);
-    const sec = totalSec % 60;
-    const estStr = (min > 0 ? min + 'm ' : '') + sec + 's';
-    label.textContent = limitVal > 0
-      ? 'Estimated duration for ' + count + ' members at ' + delay + 's delay: ~' + estStr
-      : 'Pacing: ' + delay + 's delay (~' + estStr + ' per 100 members)';
-  }
-
-  document.addEventListener('DOMContentLoaded', function () {
     const pullLimitEl = document.getElementById('rcPullLimit');
     const pullDelayEl = document.getElementById('rcPullDelayInput');
     if (pullLimitEl) pullLimitEl.addEventListener('input', updatePullEstimate);
@@ -587,21 +590,32 @@ window.RevCord = (function () {
     }
 
     if (revealEls.length) {
+      function showReveal(el) {
+        el.classList.add('is-visible');
+        el.querySelectorAll('[data-count-up]').forEach(animateCountUp);
+      }
       if (reduceMotion || typeof IntersectionObserver === 'undefined') {
-        revealEls.forEach(function (el) {
-          el.classList.add('is-visible');
-          el.querySelectorAll('[data-count-up]').forEach(animateCountUp);
-        });
+        revealEls.forEach(showReveal);
       } else {
         const obs = new IntersectionObserver(function (entries) {
           entries.forEach(function (entry) {
             if (!entry.isIntersecting) return;
-            entry.target.classList.add('is-visible');
-            entry.target.querySelectorAll('[data-count-up]').forEach(animateCountUp);
+            showReveal(entry.target);
             obs.unobserve(entry.target);
           });
-        }, { threshold: 0.12 });
-        revealEls.forEach(function (el) { obs.observe(el); });
+        }, { threshold: 0.05 });
+        revealEls.forEach(function (el) {
+          const rect = el.getBoundingClientRect();
+          if (rect.top < (window.innerHeight || 900) * 1.15) showReveal(el);
+          else obs.observe(el);
+        });
+        // Safety fallback so scrolled content never remains hidden
+        setTimeout(function () {
+          revealEls.forEach(function (el) {
+            const rect = el.getBoundingClientRect();
+            if (rect.top < (window.innerHeight || 900) * 1.3) showReveal(el);
+          });
+        }, 700);
       }
     }
 
