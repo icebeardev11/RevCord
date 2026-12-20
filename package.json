@@ -1,0 +1,20 @@
+{
+  "name": "revcord",
+  "version": "2.1.0",
+  "description": "RevCord - Discord Community Shield & Member Recovery (Web Portal + Discord Bot)",
+  "type": "module",
+  "main": "src/index.mjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "web": "node src/server.mjs",
+    "bot": "node src/bot.mjs",
+    "check": "node --check src/index.mjs && node --check src/server.mjs && node --check src/bot.mjs"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "nodemailer": "^10.6.8"
+  }
+}

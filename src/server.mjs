@@ -1,0 +1,2516 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { getConfig, getRootDir } from './env.mjs';
+import { getDb, addAuditLog } from './db.mjs';
+import { createSecret, verifyTotpCode, getQrCodeUrl, getOtpAuthUri } from './totp.mjs';
+import {
+  esc,
+  sanitize,
+  hashPassword,
+  verifyPassword,
+  isValidHttpUrl,
+  isValidIp,
+  getClientIp,
+  ensureCsrf,
+  csrfField,
+  verifyCsrf,
+  verifyRecaptcha,
+  sendWebhook,
+  logError,
+} from './security.mjs';
+import {
+  appPath,
+  renderLandingPage,
+  renderTermsPage,
+  renderMessagePage,
+  renderLoginPage,
+  renderRegisterPage,
+  renderForgotPage,
+  renderResetPasswordPage,
+  renderVerifyPage,
+  renderAppShell,
+} from './views.mjs';
+import {
+  saveEmailSettings,
+  getPublicEmailStatus,
+  sendPasswordResetEmail,
+  sendWelcomeEmail,
+  sendSecurityAlertEmail,
+  sendTestEmail,
+} from './mailer.mjs';
+import {
+  renderDashboardView,
+  renderMembersView,
+  renderServersView,
+  renderBotsView,
+  renderSettingsView,
+  renderBackupsView,
+  renderLogsView,
+  renderBlacklistView,
+  renderDevelopersView,
+} from './dashboard-views.mjs';
+import {
+  renderCreateBotWizard,
+  renderCreateServerWizard,
+  renderLeaveBotGuildsView,
+} from './wizard-views.mjs';
+import { renderServerSettingsView } from './server-settings-view.mjs';
+import {
+  resolveServerBotConfig,
+  validateBotCredentials,
+  checkBotInGuild,
+  fetchBotGuilds,
+  leaveBotGuild,
+  fetchGuildRoles,
+  fetchGuildChannels,
+  sendChannelMessage,
+  createChannelWebhook,
+  addUserToGuild,
+  pullServerMembers,
+  lookupIpCountry,
+} from './discord-api.mjs';
+import { syncBotsGateway } from './bot.mjs';
+
+const WEB_ASSETS_ROOT = path.join(getRootDir(), 'website source');
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const pullJobs = new Map();
+
+function pruneOldPullJobs() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, job] of pullJobs.entries()) {
+    if (job.updatedAt < cutoff) pullJobs.delete(id);
+  }
+}
+
+const MIME_TYPES = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.eot': 'application/vnd.ms-fontobject',
+};
+
+function signSid(sid, secret) {
+  return crypto.createHmac('sha256', secret).update(sid).digest('hex');
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  return out;
+}
+
+function saveSession(sid, data) {
+  getDb()
+    .prepare('UPDATE sessions SET data = ?, expires_at = ? WHERE sid = ?')
+    .run(JSON.stringify(data), Date.now() + SESSION_TTL_MS, sid);
+}
+
+function loadOrCreateSession(req, res, cfg) {
+  const db = getDb();
+  const cookies = parseCookies(req);
+  const rawCookie = cookies.rc_sid || '';
+  const dot = rawCookie.indexOf('.');
+  let sid = null;
+  let data = null;
+
+  if (dot > 0) {
+    const candSid = rawCookie.slice(0, dot);
+    const sig = rawCookie.slice(dot + 1);
+    const expected = signSid(candSid, cfg.sessionSecret);
+    if (sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      const row = db.prepare('SELECT data, expires_at FROM sessions WHERE sid = ?').get(candSid);
+      if (row && row.expires_at > Date.now()) {
+        try {
+          data = JSON.parse(row.data);
+          sid = candSid;
+        } catch {
+          data = null;
+        }
+      }
+    }
+  }
+
+  if (!sid || !data) {
+    sid = crypto.randomBytes(24).toString('hex');
+    data = { flashes: [] };
+    ensureCsrf(data);
+    db.prepare('INSERT INTO sessions (sid, data, expires_at) VALUES (?, ?, ?)').run(
+      sid,
+      JSON.stringify(data),
+      Date.now() + SESSION_TTL_MS
+    );
+    const signed = `${sid}.${signSid(sid, cfg.sessionSecret)}`;
+    res.setHeader('Set-Cookie', `rc_sid=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax`);
+  } else if (!data.csrfToken) {
+    ensureCsrf(data);
+    saveSession(sid, data);
+  }
+  return { sid, data };
+}
+
+function rotateSession(oldSid, res, cfg, initialData = {}) {
+  const db = getDb();
+  db.prepare('DELETE FROM sessions WHERE sid = ?').run(oldSid);
+  const newSid = crypto.randomBytes(24).toString('hex');
+  const data = { flashes: [], ...initialData };
+  ensureCsrf(data);
+  db.prepare('INSERT INTO sessions (sid, data, expires_at) VALUES (?, ?, ?)').run(
+    newSid,
+    JSON.stringify(data),
+    Date.now() + SESSION_TTL_MS
+  );
+  const signed = `${newSid}.${signSid(newSid, cfg.sessionSecret)}`;
+  res.setHeader('Set-Cookie', `rc_sid=${encodeURIComponent(signed)}; Path=/; HttpOnly; SameSite=Lax`);
+  return { sid: newSid, data };
+}
+
+function destroySession(sid, res) {
+  getDb().prepare('DELETE FROM sessions WHERE sid = ?').run(sid);
+  res.setHeader('Set-Cookie', 'rc_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+}
+
+function flash(sess, type, msg) {
+  if (!Array.isArray(sess.flashes)) sess.flashes = [];
+  sess.flashes.push({ type, msg });
+}
+
+function takeFlashes(sess) {
+  const items = Array.isArray(sess.flashes) ? [...sess.flashes] : [];
+  sess.flashes = [];
+  return items;
+}
+
+function readRawBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (c) => {
+      total += c.length;
+      if (total <= 2 * 1024 * 1024) chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+async function readFormBody(req) {
+  const raw = await readRawBody(req);
+  return Object.fromEntries(new URLSearchParams(raw));
+}
+
+async function readJsonBody(req) {
+  const raw = await readRawBody(req);
+  try {
+    return JSON.parse(raw || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function sendHtml(res, html, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
+
+function sendJson(res, data, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+function redirect(res, target) {
+  res.writeHead(302, { Location: target });
+  res.end();
+}
+
+function getAuthenticatedUser(sess) {
+  if (!sess?.username) return null;
+  const user = getDb().prepare('SELECT * FROM users WHERE username = ?').get(sess.username);
+  if (!user || user.banned !== null) {
+    sess.username = null;
+    return null;
+  }
+  return user;
+}
+
+function getUserServers(username) {
+  return getDb().prepare('SELECT * FROM servers WHERE owner = ? ORDER BY id ASC').all(username);
+}
+
+function buildChartSeries(db, guildIds, days) {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - (days - 1) * 86400000);
+  const cutoffStr = cutoff.toISOString().slice(0, 10);
+
+  if (guildIds.length === 0) {
+    const out = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 86400000);
+      out.push({ label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), count: 0 });
+    }
+    return { series: out, total: 0, delta: 0 };
+  }
+
+  const placeholders = guildIds.map(() => '?').join(',');
+  const baseRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM members WHERE server IN (${placeholders}) AND substr(verified_at, 1, 10) < ?`)
+    .get(...guildIds, cutoffStr);
+  const dayRows = db
+    .prepare(
+      `SELECT substr(verified_at, 1, 10) AS day, COUNT(*) AS cnt
+       FROM members WHERE server IN (${placeholders}) AND substr(verified_at, 1, 10) >= ?
+       GROUP BY day`
+    )
+    .all(...guildIds, cutoffStr);
+
+  const byDay = new Map(dayRows.map((r) => [r.day, r.cnt]));
+  let running = baseRow.cnt;
+  let delta = 0;
+  const series = [];
+
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now.getTime() - i * 86400000);
+    const iso = d.toISOString().slice(0, 10);
+    const added = byDay.get(iso) || 0;
+    running += added;
+    delta += added;
+    series.push({ label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), count: running });
+  }
+
+  return { series, total: running, delta };
+}
+
+function authenticateApiKey(req, db) {
+  const hdr = String(req.headers.authorization || '');
+  if (!hdr.toLowerCase().startsWith('bearer ')) return null;
+  const token = hdr.slice(7).trim();
+  if (!token) return null;
+  const hash = crypto.createHash('sha256').update(token).digest('hex');
+  const keyRow = db.prepare('SELECT * FROM api_keys WHERE key_hash = ?').get(hash);
+  if (!keyRow) return null;
+  db.prepare("UPDATE api_keys SET last_used_at = datetime('now') WHERE id = ?").run(keyRow.id);
+  const user = db.prepare('SELECT * FROM users WHERE username = ? AND banned IS NULL').get(keyRow.owner);
+  return user || null;
+}
+
+export function startWebServer() {
+  const cfgInit = getConfig();
+
+  const server = http.createServer(async (req, res) => {
+    const cfg = getConfig();
+    const db = getDb();
+
+    if (!cfg.appUrlExplicit) {
+      const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      if (fwdHost) {
+        const proto = fwdProto === 'https' || fwdProto === 'http' ? fwdProto : 'http';
+        cfg.appUrl = `${proto}://${fwdHost}${cfg.basePath}`.replace(/\/+$/, '');
+        cfg.redirectUri = `${cfg.appUrl}/auth/`;
+        cfg.verifyUri = `${cfg.appUrl}/verify/`;
+      }
+    }
+
+    try {
+      const urlObj = new URL(req.url || '/', `http://${req.headers.host || `${cfg.host}:${cfg.port}`}`);
+      let pathname = urlObj.pathname;
+      if (cfg.basePath && pathname.startsWith(cfg.basePath)) {
+        pathname = pathname.slice(cfg.basePath.length) || '/';
+      }
+
+      // Lightweight cloud health check (no session allocation)
+      if (pathname === '/health' || pathname === '/healthz') {
+        db.prepare('SELECT 1').get();
+        return sendJson(res, { ok: true, service: cfg.appName, uptime: Math.round(process.uptime()) });
+      }
+
+      // Static assets
+      if (pathname.startsWith('/styles/') || pathname.startsWith('/assets/')) {
+        const rel = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
+        const fullPath = path.join(WEB_ASSETS_ROOT, rel);
+        if (fullPath.startsWith(WEB_ASSETS_ROOT) && fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          const ext = path.extname(fullPath).toLowerCase();
+          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+          fs.createReadStream(fullPath).pipe(res);
+          return;
+        }
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+
+      // External REST API v1 (Bearer token)
+      if (pathname.startsWith('/api/v1/')) {
+        const apiUser = authenticateApiKey(req, db);
+        if (!apiUser) return sendJson(res, { ok: false, error: 'Unauthorized: invalid Bearer API key' }, 401);
+
+        if (pathname === '/api/v1/servers' && req.method === 'GET') {
+          const srvs = db.prepare('SELECT id, name, guildid, roleid, vpncheck, category, created_at FROM servers WHERE owner = ? AND deleted_at IS NULL').all(apiUser.username);
+          return sendJson(res, { ok: true, servers: srvs });
+        }
+        if (pathname === '/api/v1/members' && req.method === 'GET') {
+          const srvId = urlObj.searchParams.get('server_id');
+          const srv = srvId
+            ? db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(Number(srvId), apiUser.username)
+            : db.prepare('SELECT * FROM servers WHERE owner = ? AND deleted_at IS NULL LIMIT 1').get(apiUser.username);
+          if (!srv) return sendJson(res, { ok: false, error: 'Server not found' }, 404);
+          const list = srv.guildid
+            ? db.prepare('SELECT userid, discord_username, ip, country, authorized, verified_at FROM members WHERE server = ?').all(String(srv.guildid))
+            : [];
+          return sendJson(res, { ok: true, server: srv.name, members: list });
+        }
+        const pullMatch = pathname.match(/^\/api\/v1\/servers\/(\d+)\/pull$/);
+        if (pullMatch && req.method === 'POST') {
+          const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(Number(pullMatch[1]), apiUser.username);
+          if (!srv) return sendJson(res, { ok: false, error: 'Server not found' }, 404);
+          const body = await readJsonBody(req);
+          const roleIds = Array.isArray(body.role_ids)
+            ? body.role_ids.map((id) => String(id).trim()).filter(Boolean)
+            : (body.role_id ? [String(body.role_id).trim()] : undefined);
+          const result = await pullServerMembers(cfg, db, srv, {
+            targetGuildId: body.target_guild_id ? String(body.target_guild_id).trim() : srv.guildid,
+            roleIds,
+            limit: body.limit !== undefined && body.limit !== '' && body.limit !== null ? Number(body.limit) : null,
+            delaySeconds: body.delay_seconds !== undefined ? Number(body.delay_seconds) : 0,
+            preventDuplicates: Boolean(body.prevent_duplicates),
+          });
+          return sendJson(res, result, result.ok ? 200 : 400);
+        }
+        if (pathname === '/api/v1/blacklist' && req.method === 'GET') {
+          const list = db
+            .prepare('SELECT b.* FROM blacklist b JOIN servers s ON b.server = s.guildid WHERE s.owner = ?')
+            .all(apiUser.username);
+          return sendJson(res, { ok: true, blacklist: list });
+        }
+        if (pathname === '/api/v1/blacklist' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const srv = db.prepare('SELECT guildid FROM servers WHERE owner = ? AND guildid = ? AND deleted_at IS NULL').get(apiUser.username, String(body.guildid || ''));
+          if (!srv) return sendJson(res, { ok: false, error: 'Owned server with that guildid not found' }, 404);
+          const ins = db
+            .prepare('INSERT INTO blacklist (user, ip, server, reason) VALUES (?, ?, ?, ?)')
+            .run(String(body.user || '0'), String(body.ip || '0.0.0.0'), String(srv.guildid), String(body.reason || 'API ban'));
+          return sendJson(res, { ok: true, id: Number(ins.lastInsertRowid) }, 201);
+        }
+        const delMatch = pathname.match(/^\/api\/v1\/blacklist\/(\d+)$/);
+        if (delMatch && req.method === 'DELETE') {
+          const row = db
+            .prepare('SELECT b.id FROM blacklist b JOIN servers s ON b.server = s.guildid WHERE b.id = ? AND s.owner = ?')
+            .get(Number(delMatch[1]), apiUser.username);
+          if (!row) return sendJson(res, { ok: false, error: 'Blacklist entry not found' }, 404);
+          db.prepare('DELETE FROM blacklist WHERE id = ?').run(row.id);
+          return sendJson(res, { ok: true });
+        }
+        return sendJson(res, { ok: false, error: 'Unknown API v1 endpoint' }, 404);
+      }
+
+      const sessionWrap = loadOrCreateSession(req, res, cfg);
+      const { sid, data: sess } = sessionWrap;
+      const currentUser = getAuthenticatedUser(sess);
+
+      // Session-authenticated UI AJAX APIs
+      if (pathname === '/api/ui/theme' && req.method === 'POST') {
+        if (!currentUser) return sendJson(res, { ok: false }, 401);
+        const body = await readJsonBody(req);
+        const dm = body.darkmode === 1 ? 1 : 0;
+        db.prepare('UPDATE users SET darkmode = ? WHERE id = ?').run(dm, currentUser.id);
+        return sendJson(res, { ok: true, darkmode: dm });
+      }
+
+      if (pathname === '/api/ui/bot-guilds' && req.method === 'GET') {
+        if (!currentUser) return sendJson(res, { ok: false, guilds: [], error: 'Unauthorized' }, 401);
+        const serverIdParam = urlObj.searchParams.get('server_id');
+        const botIdParam = urlObj.searchParams.get('bot_id');
+        let botCfg = null;
+        let defaultGuildId = '';
+        if (serverIdParam) {
+          const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(Number(serverIdParam), currentUser.username);
+          if (!srv) return sendJson(res, { ok: false, guilds: [], error: 'Server not found' }, 404);
+          botCfg = resolveServerBotConfig(db, cfg, srv);
+          defaultGuildId = String(srv.guildid || '');
+        } else if (botIdParam) {
+          const b = db.prepare('SELECT * FROM bots WHERE id = ? AND owner = ?').get(Number(botIdParam), currentUser.username);
+          if (!b) return sendJson(res, { ok: false, guilds: [], error: 'Bot not found' }, 404);
+          botCfg = { clientId: b.client_id, botToken: b.bot_token };
+        } else {
+          botCfg = { clientId: cfg.clientId, botToken: cfg.botToken };
+        }
+        const inviteUrl = botCfg?.clientId
+          ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(botCfg.clientId)}&permissions=268435457&scope=bot`
+          : '';
+        if (!botCfg?.botToken) {
+          return sendJson(res, { ok: false, guilds: [], inviteUrl, defaultGuildId, error: 'Missing Discord Bot Token for this server.' }, 400);
+        }
+        const gRes = await fetchBotGuilds(botCfg.botToken);
+        return sendJson(res, {
+          ok: Boolean(gRes.ok),
+          guilds: gRes.guilds || [],
+          inviteUrl,
+          defaultGuildId,
+          error: gRes.error || null,
+        }, gRes.ok ? 200 : 400);
+      }
+
+      if (pathname === '/api/ui/pull' && req.method === 'POST') {
+        if (!currentUser) return sendJson(res, { ok: false, error: 'Unauthorized' }, 401);
+        const body = await readJsonBody(req);
+        const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(Number(body.server_id), currentUser.username);
+        if (!srv) return sendJson(res, { ok: false, error: 'Server not found' }, 404);
+
+        const targetGuildId = String(body.target_guild_id || srv.guildid || '').trim();
+        if (!/^\d{17,20}$/.test(targetGuildId)) {
+          return sendJson(res, { ok: false, error: 'Please select a valid destination Discord server.' }, 400);
+        }
+
+        const botCfg = resolveServerBotConfig(db, cfg, srv);
+        if (!botCfg.botToken || !botCfg.clientId || !botCfg.clientSecret) {
+          return sendJson(res, { ok: false, error: 'Missing Discord Bot Token, Client ID, or Client Secret.' }, 400);
+        }
+
+        const rawLimit = body.limit !== undefined && body.limit !== '' && body.limit !== null ? Math.floor(Number(body.limit)) : null;
+        const limit = rawLimit && rawLimit > 0 ? rawLimit : null;
+        const delaySeconds = body.delay_seconds !== undefined ? Math.max(0, Math.min(60, Number(body.delay_seconds) || 0)) : 0;
+        const preventDuplicates = Boolean(body.prevent_duplicates);
+        const roleIds = Array.isArray(body.role_ids)
+          ? body.role_ids.map((id) => String(id).trim()).filter(Boolean)
+          : [];
+
+        const pullableRow = db.prepare('SELECT COUNT(*) AS c FROM members WHERE server = ? AND authorized = 1').get(String(srv.guildid));
+        const availableCount = Number(pullableRow?.c || 0);
+        if (availableCount === 0) {
+          return sendJson(res, { ok: false, error: 'No pullable verified members found for this server.' }, 400);
+        }
+        const expectedTotal = limit ? Math.min(availableCount, limit) : availableCount;
+
+        pruneOldPullJobs();
+        const jobId = crypto.randomBytes(12).toString('hex');
+        const job = {
+          id: jobId,
+          owner: currentUser.username,
+          serverId: srv.id,
+          processed: 0,
+          restored: 0,
+          skipped: 0,
+          deauthorized: 0,
+          total: expectedTotal,
+          done: false,
+          aborted: false,
+          ok: true,
+          error: null,
+          lastError: null,
+          updatedAt: Date.now(),
+        };
+        pullJobs.set(jobId, job);
+
+        pullServerMembers(cfg, db, srv, {
+          targetGuildId,
+          roleIds,
+          limit,
+          delaySeconds,
+          preventDuplicates,
+          shouldAbort: () => job.aborted,
+          onProgress: (p) => {
+            job.processed = p.processed;
+            job.restored = p.restored;
+            job.skipped = p.skipped;
+            job.deauthorized = p.deauthorized;
+            job.total = p.total;
+            job.done = Boolean(p.done);
+            job.updatedAt = Date.now();
+          },
+        }).then((result) => {
+          job.ok = Boolean(result.ok);
+          job.restored = result.restored ?? job.restored;
+          job.skipped = result.skipped ?? job.skipped;
+          job.deauthorized = result.deauthorized ?? job.deauthorized;
+          job.total = result.total ?? job.total;
+          job.error = result.error || null;
+          job.lastError = result.lastError || null;
+          job.done = true;
+          job.updatedAt = Date.now();
+        }).catch((err) => {
+          job.ok = false;
+          job.error = err?.message || 'Unexpected pull failure';
+          job.done = true;
+          job.updatedAt = Date.now();
+        });
+
+        return sendJson(res, { ok: true, job_id: jobId, total: expectedTotal });
+      }
+
+      if (pathname === '/api/ui/pull-status' && req.method === 'GET') {
+        if (!currentUser) return sendJson(res, { ok: false, error: 'Unauthorized' }, 401);
+        const jobId = String(urlObj.searchParams.get('job_id') || '');
+        const job = pullJobs.get(jobId);
+        if (!job || job.owner !== currentUser.username) {
+          return sendJson(res, { ok: false, error: 'Pull job not found' }, 404);
+        }
+        return sendJson(res, {
+          ok: job.ok,
+          job_id: job.id,
+          processed: job.processed,
+          restored: job.restored,
+          skipped: job.skipped,
+          deauthorized: job.deauthorized,
+          total: job.total,
+          done: job.done,
+          aborted: job.aborted,
+          error: job.error || job.lastError || null,
+        });
+      }
+
+      if (pathname === '/api/ui/pull-cancel' && req.method === 'POST') {
+        if (!currentUser) return sendJson(res, { ok: false, error: 'Unauthorized' }, 401);
+        const body = await readJsonBody(req);
+        const job = pullJobs.get(String(body.job_id || ''));
+        if (!job || job.owner !== currentUser.username) {
+          return sendJson(res, { ok: false, error: 'Pull job not found' }, 404);
+        }
+        job.aborted = true;
+        job.updatedAt = Date.now();
+        return sendJson(res, { ok: true });
+      }
+
+      if (pathname === '/api/ui/guild-roles' && req.method === 'GET') {
+        if (!currentUser) return sendJson(res, { ok: false, roles: [], error: 'Unauthorized' }, 401);
+        const serverIdParam = urlObj.searchParams.get('server_id');
+        const botIdParam = urlObj.searchParams.get('bot_id');
+        const guildIdParam = String(urlObj.searchParams.get('guild_id') || '').trim();
+        if (!guildIdParam) return sendJson(res, { ok: false, roles: [], error: 'Guild ID is required' }, 400);
+        let token = cfg.botToken;
+        if (serverIdParam) {
+          const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(Number(serverIdParam), currentUser.username);
+          if (srv) {
+            const resolved = resolveServerBotConfig(db, cfg, srv);
+            if (resolved?.botToken) token = resolved.botToken;
+          }
+        } else if (botIdParam) {
+          const b = db.prepare('SELECT bot_token FROM bots WHERE id = ? AND owner = ?').get(Number(botIdParam), currentUser.username);
+          if (b?.bot_token) token = b.bot_token;
+        }
+        const rolesRes = await fetchGuildRoles(token, guildIdParam);
+        return sendJson(res, rolesRes, rolesRes.ok ? 200 : 400);
+      }
+
+      // Public pages
+      if (pathname === '/') {
+        const stats = {
+          servers: db.prepare('SELECT COUNT(*) AS cnt FROM servers WHERE deleted_at IS NULL').get().cnt,
+          users: db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt,
+          members: db.prepare('SELECT COUNT(*) AS cnt FROM members').get().cnt,
+        };
+        return sendHtml(res, renderLandingPage(cfg, stats, currentUser));
+      }
+
+      if (pathname === '/terms/' || pathname === '/terms') {
+        return sendHtml(res, renderTermsPage(cfg));
+      }
+
+      if (pathname === '/discord/' || pathname === '/discord') {
+        const target = isValidHttpUrl(cfg.discordSupport) ? cfg.discordSupport : isValidHttpUrl(cfg.discordInvite) ? cfg.discordInvite : null;
+        if (target) return redirect(res, target);
+        return sendHtml(res, renderMessagePage(cfg, 'Discord', 'Set DISCORD_SUPPORT_URL or DISCORD_CLIENT_ID in .env.'));
+      }
+
+      if (pathname === '/telegram/' || pathname === '/telegram') {
+        if (isValidHttpUrl(cfg.telegramUrl)) return redirect(res, cfg.telegramUrl);
+        return sendHtml(res, renderMessagePage(cfg, 'Telegram', 'Set TELEGRAM_URL in .env.'));
+      }
+
+      // Discord Login OAuth starter
+      if (pathname === '/auth/discord-login') {
+        if (!cfg.clientId) {
+          return sendHtml(res, renderMessagePage(cfg, 'Discord Login', 'Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in .env first.', true, '/login/'), 400);
+        }
+        const nonce = crypto.randomBytes(16).toString('hex');
+        sess.loginOAuthState = nonce;
+        saveSession(sid, sess);
+        const p = new URLSearchParams({
+          client_id: cfg.clientId,
+          redirect_uri: cfg.redirectUri,
+          response_type: 'code',
+          scope: 'identify email',
+          state: `login:${nonce}`,
+        });
+        return redirect(res, `https://discord.com/oauth2/authorize?${p.toString()}`);
+      }
+
+      // Sign In
+      if (pathname === '/login/' || pathname === '/login') {
+        if (currentUser) return redirect(res, appPath(cfg, '/dashboard'));
+        let errMsg = null;
+        let prefillUser = '';
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          prefillUser = sanitize(body.username) || '';
+          const pw = String(body.password || '');
+          if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token. Refresh and try again.';
+          else if (!prefillUser || !pw) errMsg = 'Enter username/email and password.';
+          else {
+            const row = db.prepare('SELECT * FROM users WHERE username = ? OR email = ?').get(prefillUser, prefillUser);
+            if (!row) errMsg = 'Account does not exist.';
+            else if (row.banned !== null) errMsg = 'Banned: ' + row.banned;
+            else if (!verifyPassword(pw, row.password)) errMsg = 'Invalid password.';
+            else if (row.twofactor) {
+              const code = sanitize(body.twofactor) || '';
+              if (!code) errMsg = 'Two-factor code required.';
+              else if (!verifyTotpCode(row.googleAuthCode, code, 2)) errMsg = 'Invalid 2FA code.';
+            }
+            if (!errMsg) {
+              const ip = getClientIp(req, cfg.useCloudflare);
+              addAuditLog(row.username, 'auth', `Signed in from ${ip}`);
+              if (row.notify_account) {
+                const em = cfg.emojis || {};
+                await sendWebhook(cfg.authLogWebhook, '', `${cfg.appName} Auth Logs`, [{
+                  title: `${em.lock || '🔒'} Account Signed In`,
+                  color: 0x06b6d4,
+                  timestamp: new Date().toISOString(),
+                  fields: [
+                    { name: `${em.users || '👤'} Account`, value: `**${row.username}**`, inline: true },
+                    { name: `${em.globe || '🌐'} IP Address`, value: `\`${ip}\``, inline: true },
+                  ],
+                }]);
+                if (getPublicEmailStatus(cfg).configured) {
+                  sendSecurityAlertEmail(cfg, {
+                    to: row.email,
+                    username: row.username,
+                    eventTitle: 'New Sign-In Detected',
+                    eventDetail: 'Someone signed in to your RevCord account.',
+                    ip,
+                    settingsUrl: `${cfg.appUrl}/dashboard/settings`,
+                  }).catch(() => {});
+                }
+              }
+              rotateSession(sid, res, cfg, { username: row.username });
+              return redirect(res, appPath(cfg, '/dashboard'));
+            }
+          }
+        }
+        return sendHtml(res, renderLoginPage(cfg, sess, errMsg, prefillUser));
+      }
+
+      // Register
+      if (pathname === '/register/' || pathname === '/register') {
+        if (currentUser) return redirect(res, appPath(cfg, '/dashboard'));
+        const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
+        let errMsg = null;
+        let prefill = {};
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          const un = sanitize(body.username) || '';
+          const email = String(body.email || '').trim();
+          const pw = String(body.password || '');
+          prefill = { username: un, email };
+
+          if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token.';
+          else if (!(await verifyRecaptcha(cfg.recaptchaSecretKey, body.recaptcha_response))) errMsg = 'Human check failed.';
+          else if (!/^[A-Za-z0-9_-]{3,32}$/.test(un)) errMsg = 'Username must be 3-32 characters (letters, numbers, - or _).';
+          else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errMsg = 'Please enter a valid email.';
+          else if (pw.length < 6) errMsg = 'Password must be at least 6 characters.';
+          else if (db.prepare('SELECT id FROM users WHERE username = ?').get(un)) errMsg = 'Username already taken.';
+          else if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) errMsg = 'Email already registered.';
+          else {
+            const isFirst = userCount === 0;
+            const role = isFirst ? 'admin' : 'member';
+            const recKey = 'RC-' + crypto.randomBytes(12).toString('hex').toUpperCase();
+            db.prepare('INSERT INTO users (username, email, password, role, admin, recovery_key) VALUES (?, ?, ?, ?, ?, ?)').run(
+              un,
+              email,
+              hashPassword(pw),
+              role,
+              isFirst ? 1 : 0,
+              recKey
+            );
+            addAuditLog(un, 'auth', `Account registered (${role})`);
+            const em = cfg.emojis || {};
+            await sendWebhook(cfg.authLogWebhook, '', `${cfg.appName} Auth Logs`, [{
+              title: `${em.sparkle || '✨'} New User Registered`,
+              color: 0x10f5a8,
+              timestamp: new Date().toISOString(),
+              fields: [
+                { name: `${em.users || '👤'} Username`, value: `**${un}**`, inline: true },
+                { name: `${em.shield || '🛡️'} Role`, value: role, inline: true },
+              ],
+            }]);
+            if (getPublicEmailStatus(cfg).configured) {
+              sendWelcomeEmail(cfg, {
+                to: email,
+                username: un,
+                dashboardUrl: `${cfg.appUrl}/dashboard`,
+              }).catch(() => {});
+            }
+            const nextWrap = rotateSession(sid, res, cfg, { username: un });
+            flash(nextWrap.data, 'success', `Welcome to ${cfg.appName}! Add your Discord bot or create your first server.`);
+            saveSession(nextWrap.sid, nextWrap.data);
+            return redirect(res, appPath(cfg, '/dashboard'));
+          }
+        }
+        return sendHtml(res, renderRegisterPage(cfg, sess, errMsg, prefill, userCount === 0));
+      }
+
+      // Forgot Password (Real SMTP / Resend / Mailjet Link)
+      if (pathname === '/forgot/' || pathname === '/forgot') {
+        if (currentUser) return redirect(res, appPath(cfg, '/dashboard'));
+        let errMsg = null;
+        let okMsg = null;
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          const email = String(body.email || '').trim();
+          if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token.';
+          else if (!(await verifyRecaptcha(cfg.recaptchaSecretKey, body.recaptcha_response))) errMsg = 'Human verification failed.';
+          else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errMsg = 'Please enter a valid email address.';
+          else if (!getPublicEmailStatus(cfg).configured) {
+            errMsg = 'Email delivery is not configured yet. Ask your admin to set SMTP / Gmail App Password in Settings -> Email Delivery.';
+          } else {
+            const user = db.prepare('SELECT id, username, email FROM users WHERE email = ?').get(email);
+            if (!user) {
+              okMsg = 'If an account matches that email, a password reset link has been sent.';
+            } else {
+              const rawToken = crypto.randomBytes(32).toString('hex');
+              const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+              const expiresAt = Date.now() + 30 * 60 * 1000;
+              db.prepare('DELETE FROM password_resets WHERE user_id = ? OR expires_at < ?').run(user.id, Date.now());
+              db.prepare('INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?, ?, ?)').run(user.id, tokenHash, expiresAt);
+              const resetUrl = `${cfg.appUrl}${appPath(cfg, `/reset-password?token=${encodeURIComponent(rawToken)}`)}`;
+              const mailRes = await sendPasswordResetEmail(cfg, { to: user.email, username: user.username, resetUrl });
+              if (mailRes.ok) {
+                okMsg = `Reset email sent via ${mailRes.provider.toUpperCase()}! Check your inbox and spam folder.`;
+              } else {
+                errMsg = `Email delivery failed (${mailRes.provider}): ${mailRes.error}`;
+              }
+            }
+          }
+        }
+        return sendHtml(res, renderForgotPage(cfg, sess, errMsg, okMsg));
+      }
+
+      // Reset Password via Email Token (/reset-password)
+      if (pathname === '/reset-password' || pathname === '/reset-password/') {
+        const rawToken = String(urlObj.searchParams.get('token') || '').trim();
+        let errMsg = null;
+        let okMsg = null;
+
+        const lookupToken = (tok) => {
+          if (!tok) return null;
+          const h = crypto.createHash('sha256').update(tok).digest('hex');
+          return db.prepare('SELECT * FROM password_resets WHERE token_hash = ? AND used = 0 AND expires_at >= ?').get(h, Date.now());
+        };
+
+        let resetRow = lookupToken(rawToken);
+        let activeTok = rawToken;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          activeTok = String(body.token || rawToken || '').trim();
+          resetRow = lookupToken(activeTok);
+          const pw = String(body.password || '');
+          const confirmPw = String(body.confirm_password || '');
+          if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token.';
+          else if (!resetRow) errMsg = 'This password reset link is invalid or expired.';
+          else if (pw.length < 6) errMsg = 'Password must be at least 6 characters.';
+          else if (pw !== confirmPw) errMsg = 'Passwords do not match.';
+          else {
+            const uRow = db.prepare('SELECT id, username FROM users WHERE id = ?').get(resetRow.user_id);
+            if (!uRow) errMsg = 'Account no longer exists.';
+            else {
+              db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(pw), uRow.id);
+              db.prepare('UPDATE password_resets SET used = 1 WHERE id = ?').run(resetRow.id);
+              addAuditLog(uRow.username, 'auth', 'Password reset completed via email token');
+              okMsg = 'Password updated! You can now sign in with your new password.';
+            }
+          }
+        } else if (rawToken && !resetRow) {
+          errMsg = 'This password reset link is invalid or has expired. Request a new one from Forgot Password.';
+        }
+
+        return sendHtml(
+          res,
+          renderResetPasswordPage(cfg, sess, {
+            token: activeTok,
+            valid: Boolean(resetRow),
+            errMsg,
+            okMsg,
+          })
+        );
+      }
+
+      // Unified Discord OAuth2 Callback (/auth/)
+      if (pathname === '/auth/' || pathname === '/auth') {
+        const code = urlObj.searchParams.get('code');
+        const state = urlObj.searchParams.get('state') || '';
+        const oauthError = urlObj.searchParams.get('error');
+
+        if (oauthError) return sendHtml(res, renderMessagePage(cfg, 'Authorization Cancelled', `Discord error: ${oauthError}`, true), 400);
+        if (!code) return sendHtml(res, renderMessagePage(cfg, 'Authorization Error', 'Missing OAuth2 authorization code.', true), 400);
+
+        // Flow 1: Sign in with Discord
+        if (state.startsWith('login:')) {
+          const nonce = state.slice(6);
+          if (!sess.loginOAuthState || sess.loginOAuthState !== nonce) {
+            return sendHtml(res, renderMessagePage(cfg, 'Invalid State', 'Login session expired. Try again.', true, '/login/'), 400);
+          }
+          sess.loginOAuthState = null;
+          if (!cfg.clientId || !cfg.clientSecret) {
+            return sendHtml(res, renderMessagePage(cfg, 'Config Error', 'DISCORD_CLIENT_ID / SECRET missing in .env.', true, '/login/'), 500);
+          }
+          const tRes = await fetch('https://discord.com/api/v10/oauth2/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              grant_type: 'authorization_code',
+              client_id: cfg.clientId,
+              client_secret: cfg.clientSecret,
+              redirect_uri: cfg.redirectUri,
+              code,
+            }).toString(),
+          });
+          const tJson = await tRes.json().catch(() => null);
+          if (!tRes.ok || !tJson?.access_token) {
+            return sendHtml(res, renderMessagePage(cfg, 'OAuth Error', tJson?.error_description || 'Discord login failed.', true, '/login/'), 400);
+          }
+          const meRes = await fetch('https://discord.com/api/v10/users/@me', {
+            headers: { Authorization: `Bearer ${tJson.access_token}` },
+          });
+          const me = await meRes.json().catch(() => null);
+          if (!meRes.ok || !me?.id) {
+            return sendHtml(res, renderMessagePage(cfg, 'OAuth Error', 'Could not read Discord profile.', true, '/login/'), 400);
+          }
+          let user = db.prepare('SELECT * FROM users WHERE discord_id = ?').get(me.id);
+          if (!user && me.email) {
+            user = db.prepare('SELECT * FROM users WHERE email = ?').get(me.email);
+            if (user) db.prepare('UPDATE users SET discord_id = ? WHERE id = ?').run(me.id, user.id);
+          }
+          if (!user) {
+            const count = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
+            const isFirst = count === 0;
+            let baseUn = String(me.username || 'user').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24) || 'discord_user';
+            if (baseUn.length < 3) baseUn = 'user_' + baseUn;
+            let candUn = baseUn;
+            let suffix = 1;
+            while (db.prepare('SELECT id FROM users WHERE username = ?').get(candUn)) {
+              candUn = `${baseUn.slice(0, 20)}_${suffix++}`;
+            }
+            const email = me.email || `${me.id}@discord.local`;
+            db.prepare('INSERT INTO users (username, email, password, role, admin, discord_id, recovery_key) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+              candUn,
+              email,
+              hashPassword(crypto.randomBytes(24).toString('hex')),
+              isFirst ? 'admin' : 'member',
+              isFirst ? 1 : 0,
+              me.id,
+              'RC-' + crypto.randomBytes(12).toString('hex').toUpperCase()
+            );
+            user = db.prepare('SELECT * FROM users WHERE username = ?').get(candUn);
+          }
+          if (user.banned !== null) {
+            return sendHtml(res, renderMessagePage(cfg, 'Banned', 'Account banned: ' + user.banned, true, '/login/'), 403);
+          }
+          addAuditLog(user.username, 'auth', `Signed in via Discord (${me.username})`);
+          rotateSession(sid, res, cfg, { username: user.username });
+          return redirect(res, appPath(cfg, '/dashboard'));
+        }
+
+        // Flow 2: Member Verify OAuth
+        let validState = Boolean(sess.oauthState && state === sess.oauthState);
+        if (!validState && /^\d+$/.test(state)) {
+          const srv = db.prepare('SELECT owner, name, guildid FROM servers WHERE guildid = ? AND banned IS NULL AND deleted_at IS NULL').get(state);
+          if (srv) {
+            sess.verifyOwner = srv.owner;
+            sess.verifyName = srv.name;
+            sess.verifyGuildId = srv.guildid;
+            validState = true;
+          }
+        }
+        if (!validState || !sess.verifyOwner || !sess.verifyName) {
+          return sendHtml(res, renderMessagePage(cfg, 'Session Expired', 'Verification session expired. Reopen the verify link.', true), 400);
+        }
+        sess.oauthState = null;
+
+        const srvRow = db.prepare('SELECT * FROM servers WHERE owner = ? AND name = ? AND deleted_at IS NULL').get(sess.verifyOwner, sess.verifyName);
+        const botCfg = resolveServerBotConfig(db, cfg, srvRow);
+        if (!botCfg.clientId || !botCfg.clientSecret) {
+          return sendHtml(res, renderMessagePage(cfg, 'Configuration Error', 'Discord OAuth Client ID / Secret are not configured for this server.', true), 500);
+        }
+
+        const tRes = await fetch('https://discord.com/api/v10/oauth2/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            client_id: botCfg.clientId,
+            client_secret: botCfg.clientSecret,
+            redirect_uri: cfg.redirectUri,
+            code,
+          }).toString(),
+          signal: AbortSignal.timeout(12000),
+        });
+        const tokenData = await tRes.json().catch(() => null);
+        if (!tRes.ok || !tokenData?.access_token || !tokenData?.refresh_token) {
+          return sendHtml(res, renderMessagePage(cfg, 'OAuth Error', tokenData?.error_description || 'Could not exchange Discord code.', true), 400);
+        }
+
+        sess.accessToken = tokenData.access_token;
+        sess.refreshToken = tokenData.refresh_token;
+        saveSession(sid, sess);
+        const verifyBackUrl = sess.verifyUseShort
+          ? `${cfg.appUrl}/v/${encodeURIComponent(sess.verifyName)}`
+          : `${cfg.verifyUri}${encodeURIComponent(sess.verifyOwner)}/${encodeURIComponent(sess.verifyName)}`;
+        return redirect(res, verifyBackUrl);
+      }
+
+      // Public Verify Endpoint (/v/{slug} or /verify/{owner}/{server})
+      if (pathname.startsWith('/verify/') || pathname.startsWith('/v/')) {
+        const isShort = pathname.startsWith('/v/');
+        const pieces = pathname.replace(/^\/+|\/+$/g, '').split('/');
+        const owner = isShort ? null : (pieces[1] ? sanitize(decodeURIComponent(pieces[1])) : null);
+        const srvName = isShort
+          ? (pieces[1] ? sanitize(decodeURIComponent(pieces[1])) : null)
+          : (pieces[2] ? sanitize(decodeURIComponent(pieces[2])) : null);
+
+        let status = null;
+        let serverTitle = srvName || 'Invalid Verification Link';
+        let serverPic = '/assets/default-avatar.svg';
+        let bannedReason = null;
+        let srvRow = null;
+
+        if ((!isShort && (!owner || !srvName)) || (isShort && !srvName)) {
+          status = 'invalidlink';
+        } else {
+          srvRow = isShort
+            ? db.prepare('SELECT * FROM servers WHERE name = ? AND deleted_at IS NULL LIMIT 1').get(srvName)
+            : db.prepare('SELECT * FROM servers WHERE owner = ? AND name = ? AND deleted_at IS NULL').get(owner, srvName);
+          if (!srvRow) {
+            status = 'noserver';
+            serverTitle = 'Server Not Found';
+          } else {
+            serverTitle = srvRow.display_name || srvRow.name;
+            if (srvRow.pic && (isValidHttpUrl(srvRow.pic) || srvRow.pic.startsWith('/'))) serverPic = srvRow.pic;
+            bannedReason = srvRow.banned;
+            if (!bannedReason && srvRow.guildid) {
+              const bRow = db.prepare('SELECT reason FROM banned WHERE server = ?').get(String(srvRow.guildid));
+              if (bRow) bannedReason = bRow.reason || 'Terms violation';
+            }
+            if (bannedReason) {
+              sess.accessToken = null;
+              sess.refreshToken = null;
+              status = 'banned';
+            } else if (!srvRow.guildid) {
+              status = 'notconfigured';
+            } else {
+              sess.verifyOwner = srvRow.owner;
+              sess.verifyName = srvRow.name;
+              sess.verifyGuildId = srvRow.guildid;
+              sess.verifyUseShort = isShort;
+            }
+          }
+        }
+
+        const botCfg = resolveServerBotConfig(db, cfg, srvRow);
+
+        if (!status && sess.accessToken && srvRow) {
+          const accessToken = sess.accessToken;
+          const refreshToken = sess.refreshToken || '';
+          sess.accessToken = null;
+          sess.refreshToken = null;
+
+          const meRes = await fetch('https://discord.com/api/v10/users/@me', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(12000),
+          });
+          const discordUser = await meRes.json().catch(() => null);
+
+          if (!meRes.ok || !discordUser?.id || !/^\d+$/.test(String(discordUser.id))) {
+            status = 'authfailed';
+          } else {
+            const uid = String(discordUser.id);
+            const dName = discordUser.discriminator && discordUser.discriminator !== '0'
+              ? `${discordUser.username}#${discordUser.discriminator}`
+              : discordUser.username;
+            const dAvatar = discordUser.avatar ? `https://cdn.discordapp.com/avatars/${uid}/${discordUser.avatar}.png` : null;
+            const ip = getClientIp(req, cfg.useCloudflare);
+            const guildId = String(srvRow.guildid);
+            const blockPing = srvRow.notify_block_role_id ? `<@&${srvRow.notify_block_role_id}>` : '';
+
+            // 1. Check Minimum Account Age (Discord Snowflake epoch)
+            let securityBlocked = false;
+            const minAge = Number(srvRow.min_account_age_days || 0);
+            if (minAge > 0) {
+              const createdMs = Number((BigInt(uid) >> 22n) + 1420070400000n);
+              const ageDays = (Date.now() - createdMs) / 86400000;
+              if (ageDays < minAge) {
+                securityBlocked = true;
+                status = 'account_too_young';
+                addAuditLog(srvRow.owner, 'account_age_blocked', `Blocked young account ${dName} (${uid}, ${ageDays.toFixed(1)}d < ${minAge}d)`, { serverId: srvRow.id, guildid: guildId });
+                await sendWebhook(srvRow.webhook, blockPing, `${cfg.appName} Security`, [{
+                  title: `${cfg.emojis?.warn || '🚨'} Account Age Check Failed`,
+                  color: 0xef4444,
+                  timestamp: new Date().toISOString(),
+                  fields: [
+                    { name: `${cfg.emojis?.users || '👤'} User`, value: `${dName} (\`${uid}\`)`, inline: true },
+                    { name: 'Age / Required', value: `${Math.floor(ageDays)}d / ${minAge}d`, inline: true },
+                  ],
+                }]);
+              }
+            }
+
+            // 2. Check Blacklist
+            const blacklisted = !securityBlocked && srvRow.block_scammers !== 0
+              ? db.prepare('SELECT id FROM blacklist WHERE (user = ? OR ip = ?) AND server = ?').get(uid, ip, guildId)
+              : null;
+
+            if (!securityBlocked && blacklisted) {
+              securityBlocked = true;
+              status = 'blacklisted';
+              addAuditLog(srvRow.owner, 'blacklist_blocked', `Blocked blacklisted user ${dName} (${uid})`, { serverId: srvRow.id, guildid: guildId });
+            }
+
+            // 3. Check VPN & Mobile Wireless Networks
+            if (!securityBlocked && (srvRow.vpncheck === 1 || srvRow.block_mobile === 1) && ip !== '127.0.0.1' && ip !== '::1' && ip !== '0.0.0.0') {
+              let pcUrl = `https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1`;
+              if (cfg.proxycheckKey) pcUrl += `&key=${encodeURIComponent(cfg.proxycheckKey)}`;
+              try {
+                const pcRes = await fetch(pcUrl, { signal: AbortSignal.timeout(8000) });
+                const pcJson = await pcRes.json();
+                const info = pcJson?.[ip];
+                if (srvRow.vpncheck === 1 && info?.proxy === 'yes') {
+                  securityBlocked = true;
+                  status = 'vpndetect';
+                  addAuditLog(srvRow.owner, 'vpn_blocked', `Blocked VPN/Proxy ${dName} (${uid}) from ${ip}`, { serverId: srvRow.id, guildid: guildId });
+                  await sendWebhook(srvRow.webhook, blockPing, `${cfg.appName} Security`, [{
+                    title: `${(cfg.emojis?.warn || '🚨')} Failed VPN Check`,
+                    color: 0xef4444,
+                    timestamp: new Date().toISOString(),
+                    fields: [
+                      { name: `${cfg.emojis?.users || '👤'} User`, value: `${dName} (\`${uid}\`)`, inline: true },
+                      { name: `${cfg.emojis?.globe || '🌐'} Client IP`, value: `\`${ip}\``, inline: true },
+                    ],
+                  }]);
+                } else if (srvRow.block_mobile === 1 && String(info?.type || '').toLowerCase() === 'wireless') {
+                  securityBlocked = true;
+                  status = 'mobile_blocked';
+                  addAuditLog(srvRow.owner, 'mobile_blocked', `Blocked wireless mobile IP ${dName} (${uid}) from ${ip}`, { serverId: srvRow.id, guildid: guildId });
+                }
+              } catch {
+                // Ignore proxycheck network errors
+              }
+            }
+
+            // 4. Country Firewall & Geo Lookup
+            let country = 'Unknown';
+            if (!securityBlocked) {
+              const cfCountry = req.headers['cf-ipcountry'] ? String(req.headers['cf-ipcountry']) : null;
+              country = cfCountry || (await lookupIpCountry(ip));
+              const fwMode = srvRow.firewall_mode || 'off';
+              const fwList = String(srvRow.firewall_countries || '').split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
+              if (fwMode === 'block' && fwList.includes(country.toLowerCase())) {
+                securityBlocked = true;
+                status = 'country_blocked';
+                addAuditLog(srvRow.owner, 'firewall_blocked', `Country firewall blocked ${dName} (${country})`, { serverId: srvRow.id, guildid: guildId });
+              } else if (fwMode === 'allow' && fwList.length > 0 && !fwList.includes(country.toLowerCase())) {
+                securityBlocked = true;
+                status = 'country_blocked';
+                addAuditLog(srvRow.owner, 'firewall_blocked', `Country firewall rejected non-whitelisted ${dName} (${country})`, { serverId: srvRow.id, guildid: guildId });
+              }
+            }
+
+            // 5. Alt Account IP Screening
+            let skipRoleForAlt = false;
+            if (!securityBlocked && (srvRow.alt_detect === 1 || srvRow.no_role_alts === 1)) {
+              const altRow = db.prepare('SELECT id, userid FROM members WHERE server = ? AND ip = ? AND userid != ? LIMIT 1').get(guildId, ip, uid);
+              if (altRow) {
+                if (srvRow.alt_detect === 1) {
+                  securityBlocked = true;
+                  status = 'alt_blocked';
+                  addAuditLog(srvRow.owner, 'alt_blocked', `Alt detected for ${dName} (${uid}) matching IP ${ip}`, { serverId: srvRow.id, guildid: guildId });
+                  await sendWebhook(srvRow.webhook, blockPing, `${cfg.appName} Security`, [{
+                    title: `${cfg.emojis?.warn || '🚨'} Alt Account Blocked`,
+                    color: 0xef4444,
+                    timestamp: new Date().toISOString(),
+                    fields: [
+                      { name: `${cfg.emojis?.users || '👤'} User`, value: `${dName} (\`${uid}\`)`, inline: true },
+                      { name: 'Matches User', value: `\`${altRow.userid}\``, inline: true },
+                    ],
+                  }]);
+                } else if (srvRow.no_role_alts === 1) {
+                  skipRoleForAlt = true;
+                }
+              }
+            }
+
+            if (!securityBlocked) {
+              if (!botCfg.botToken) {
+                status = 'nobot';
+              } else {
+                sess.lastVerifiedUid = uid;
+                const joinTarget = skipRoleForAlt ? { ...srvRow, roleid: null } : srvRow;
+                const joinRes = await addUserToGuild(cfg, botCfg.botToken, { userid: uid, access_token: accessToken }, joinTarget);
+                if (joinRes.ok) {
+                  if (srvRow.gateway_guild_id && /^\d{17,20}$/.test(String(srvRow.gateway_guild_id))) {
+                    await addUserToGuild(cfg, botCfg.botToken, { userid: uid, access_token: accessToken }, { guildid: srvRow.gateway_guild_id }).catch(() => {});
+                  }
+                  db.prepare(
+                    `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, country, authorized, verified_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
+                     ON CONFLICT(userid, server) DO UPDATE SET
+                       access_token = excluded.access_token,
+                       refresh_token = excluded.refresh_token,
+                       ip = excluded.ip,
+                       discord_username = excluded.discord_username,
+                       discord_avatar = excluded.discord_avatar,
+                       country = excluded.country,
+                       authorized = 1,
+                       verified_at = datetime('now')`
+                  ).run(uid, accessToken, refreshToken, guildId, ip, dName, dAvatar, country);
+
+                  addAuditLog(srvRow.owner, 'verify', `Verified ${dName} (${uid}) in ${srvRow.name}`, { serverId: srvRow.id, guildid: guildId });
+                  const srvEmoji = srvRow.custom_emoji || cfg.emojis?.shield || '🛡️';
+                  const verifyPing = srvRow.notify_verify_role_id ? `<@&${srvRow.notify_verify_role_id}>` : '';
+                  const customDesc = srvRow.verify_log_template
+                    ? String(srvRow.verify_log_template)
+                        .replace(/\{user\}/gi, dName)
+                        .replace(/\{userid\}/gi, uid)
+                        .replace(/\{server\}/gi, srvRow.display_name || srvRow.name)
+                        .replace(/\{country\}/gi, country)
+                        .replace(/\{ip\}/gi, ip)
+                    : undefined;
+                  await sendWebhook(srvRow.webhook, verifyPing, `${cfg.appName} Verify`, [{
+                    title: `${srvEmoji} ${cfg.emojis?.check || '✅'} Successfully Verified`,
+                    description: customDesc,
+                    color: 0x10f5a8,
+                    timestamp: new Date().toISOString(),
+                    fields: [
+                      { name: `${cfg.emojis?.users || '👤'} Member`, value: `${dName} (\`${uid}\`)`, inline: true },
+                      { name: `${cfg.emojis?.globe || '🌐'} Location / IP`, value: `${country} (\`${ip}\`)`, inline: true },
+                      { name: `${srvEmoji} Server`, value: `${srvRow.display_name || srvRow.name}`, inline: true },
+                    ],
+                  }]);
+                  status = 'added';
+                } else {
+                  status = 'joinfailed';
+                  logError('VerifyJoin', 'server.verify', `HTTP ${joinRes.status}: ${joinRes.error}`);
+                }
+              }
+            }
+          }
+        }
+
+        if (req.method === 'POST' && srvRow) {
+          const body = await readFormBody(req);
+          if ('optout' in body) {
+            if (!verifyCsrf(sess, body)) status = 'csrf';
+            else if (!sess.lastVerifiedUid) status = 'notauthed';
+            else if (srvRow.guildid) {
+              const del = db.prepare('DELETE FROM members WHERE userid = ? AND server = ?').run(sess.lastVerifiedUid, String(srvRow.guildid));
+              if (del.changes > 0) {
+                if (srvRow.roleid && botCfg.botToken) {
+                  await fetch(`https://discord.com/api/v10/guilds/${srvRow.guildid}/members/${sess.lastVerifiedUid}/roles/${srvRow.roleid}`, {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bot ${botCfg.botToken}` },
+                    signal: AbortSignal.timeout(10000),
+                  }).catch(() => {});
+                }
+                addAuditLog(srvRow.owner, 'optout', `User ${sess.lastVerifiedUid} opted out of ${srvRow.name}`, { serverId: srvRow.id, guildid: srvRow.guildid });
+                status = 'optedout';
+              } else {
+                status = 'neveroptedin';
+              }
+            }
+          }
+        }
+
+        let discordOAuthUrl = null;
+        if (srvRow && srvRow.guildid && !bannedReason && botCfg.clientId) {
+          if (!sess.oauthState) sess.oauthState = crypto.randomBytes(16).toString('hex');
+          const authParams = new URLSearchParams({
+            client_id: botCfg.clientId,
+            redirect_uri: cfg.redirectUri,
+            response_type: 'code',
+            scope: 'identify guilds.join',
+            state: sess.oauthState,
+          });
+          discordOAuthUrl = `https://discord.com/oauth2/authorize?${authParams.toString()}`;
+        }
+
+        let parsedSocialLinks = [];
+        try {
+          if (srvRow?.social_links_json) parsedSocialLinks = JSON.parse(srvRow.social_links_json);
+        } catch {
+          parsedSocialLinks = [];
+        }
+
+        saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderVerifyPage(cfg, sess, {
+            serverTitle,
+            serverPic,
+            serverEmoji: srvRow?.custom_emoji || cfg.emojis?.shield || '🛡️',
+            bannerUrl: srvRow?.banner_url || '',
+            verifyBio: srvRow?.verify_bio || '',
+            accentColor: srvRow?.accent_color || '#4f46e5',
+            buttonText: srvRow?.button_text || 'Verify with Discord',
+            socialLinks: parsedSocialLinks,
+            requireCaptcha: Boolean(srvRow?.require_captcha),
+            closeOnComplete: Boolean(srvRow?.close_on_complete),
+            status,
+            bannedReason,
+            redirectUrl: srvRow?.redirecturl || '',
+            discordOAuthUrl,
+            allowActions: Boolean(srvRow && !bannedReason),
+            hasClientId: Boolean(botCfg.clientId),
+          })
+        );
+      }
+
+      // Logout
+      if (pathname === '/dashboard/account/logout/' || pathname === '/dashboard/account/logout') {
+        destroySession(sid, res);
+        return redirect(res, appPath(cfg, '/login/'));
+      }
+
+      // Auth wall for all Dashboard & Admin routes
+      if (!currentUser) {
+        return redirect(res, appPath(cfg, '/login/'));
+      }
+
+      // Legacy route redirects
+      if (pathname === '/dashboard/server/settings/' || pathname === '/dashboard/server/settings') {
+        return redirect(res, appPath(cfg, '/dashboard/servers'));
+      }
+      if (pathname === '/dashboard/server/members/' || pathname === '/dashboard/server/members') {
+        return redirect(res, appPath(cfg, '/dashboard/members'));
+      }
+      if (pathname === '/dashboard/server/blacklist/' || pathname === '/dashboard/server/blacklist') {
+        return redirect(res, appPath(cfg, '/dashboard/blacklist'));
+      }
+      if (pathname === '/dashboard/account/settings/' || pathname === '/dashboard/account/settings') {
+        return redirect(res, appPath(cfg, '/dashboard/settings'));
+      }
+
+      const allUserServers = getUserServers(currentUser.username);
+      const activeUserServers = allUserServers.filter((s) => !s.deleted_at);
+
+      // 1. Dashboard Overview (/dashboard)
+      if (pathname === '/dashboard' || pathname === '/dashboard/') {
+        const selectedServerId = urlObj.searchParams.get('server') || '';
+        const daysParam = Number(urlObj.searchParams.get('days') || '30');
+        const rangeDays = [7, 30, 90].includes(daysParam) ? daysParam : 30;
+
+        const targetServers = selectedServerId
+          ? activeUserServers.filter((s) => String(s.id) === String(selectedServerId))
+          : activeUserServers;
+        const guildIds = targetServers.map((s) => s.guildid).filter(Boolean).map(String);
+
+        const botsCount = db.prepare('SELECT COUNT(*) AS cnt FROM bots WHERE owner = ?').get(currentUser.username).cnt + (cfg.botToken ? 1 : 0);
+        const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+
+        const recovered = db
+          .prepare("SELECT COALESCE(SUM(count_value), 0) AS s FROM audit_logs WHERE owner = ? AND event_type = 'pull' AND created_at >= ?")
+          .get(currentUser.username, weekAgo).s;
+        const backups = db
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type = 'backup' AND created_at >= ?")
+          .get(currentUser.username, weekAgo).cnt;
+        const threatsWeek = db
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type IN ('vpn_blocked','blacklist_blocked') AND created_at >= ?")
+          .get(currentUser.username, weekAgo).cnt;
+        const threatsTotal = db
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type IN ('vpn_blocked','blacklist_blocked')")
+          .get(currentUser.username).cnt;
+
+        const chart = buildChartSeries(db, guildIds, rangeDays);
+        let locations = [];
+        if (guildIds.length > 0 && chart.total > 0) {
+          const ph = guildIds.map(() => '?').join(',');
+          const locRows = db
+            .prepare(`SELECT COALESCE(NULLIF(country,''), 'Unknown') AS country, COUNT(*) AS cnt FROM members WHERE server IN (${ph}) GROUP BY country ORDER BY cnt DESC LIMIT 6`)
+            .all(...guildIds);
+          locations = locRows.map((r) => ({
+            country: r.country,
+            count: r.cnt,
+            pct: ((r.cnt / chart.total) * 100).toFixed(2),
+          }));
+        }
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        const bodyHtml = renderDashboardView(cfg, {
+          servers: allUserServers,
+          selectedServerId,
+          weekStats: { recovered, backups, threatsWeek, threatsTotal },
+          counts: { bots: botsCount, servers: targetServers.length, members: chart.total },
+          rangeDays,
+          chartSeries: chart.series,
+          totalMembers: chart.total,
+          deltaMembers: chart.delta,
+          locations,
+          emailStatus: getPublicEmailStatus(cfg),
+        });
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Dashboard', 'dashboard', bodyHtml));
+      }
+
+      // 2. Members (/dashboard/members and /dashboard/members/:id)
+      if (pathname === '/dashboard/members' || pathname === '/dashboard/members/' || pathname.startsWith('/dashboard/members/')) {
+        const seg = pathname.replace(/^\/dashboard\/members\/?/, '').split('/')[0];
+        const selectedServer = seg
+          ? activeUserServers.find((s) => String(s.id) === seg)
+          : activeUserServers[0] || null;
+
+        if (req.method === 'POST' && selectedServer) {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('delete_unauthorized' in body && selectedServer.guildid) {
+            const del = db.prepare('DELETE FROM members WHERE server = ? AND authorized = 0').run(String(selectedServer.guildid));
+            flash(sess, 'success', `Removed ${del.changes} deauthorized member(s).`);
+          } else if ('deleteuser' in body && selectedServer.guildid) {
+            const del = db.prepare('DELETE FROM members WHERE userid = ? AND server = ?').run(String(body.deleteuser), String(selectedServer.guildid));
+            flash(sess, del.changes > 0 ? 'success' : 'error', del.changes > 0 ? 'Member removed.' : 'Member not found.');
+          } else if ('banuser' in body && selectedServer.guildid) {
+            const uid = String(body.banuser).trim();
+            const m = db.prepare('SELECT ip FROM members WHERE userid = ? AND server = ?').get(uid, String(selectedServer.guildid));
+            if (m) {
+              db.prepare('INSERT INTO blacklist (user, ip, server, reason) VALUES (?, ?, ?, ?)').run(uid, m.ip || '0.0.0.0', String(selectedServer.guildid), 'Blacklisted from Members');
+              db.prepare('DELETE FROM members WHERE userid = ? AND server = ?').run(uid, String(selectedServer.guildid));
+              flash(sess, 'success', `Blacklisted ${uid} and IP ${m.ip || 'N/A'}.`);
+            }
+          } else if ('pull_single' in body) {
+            const resPull = await pullServerMembers(cfg, db, selectedServer, String(body.pull_single).trim());
+            flash(sess, resPull.ok && resPull.restored > 0 ? 'success' : 'error', resPull.ok && resPull.restored > 0 ? 'Member restored to guild!' : (resPull.error || resPull.lastError || 'Could not restore member (marked deauthorized if revoked).'));
+          } else if ('transfer_members' in body && selectedServer.guildid) {
+            const targetSrv = activeUserServers.find((s) => String(s.id) === String(body.target_server_id));
+            if (!targetSrv || !targetSrv.guildid) {
+              flash(sess, 'error', 'Target server must have a Guild ID configured.');
+            } else {
+              const srcMembers = db.prepare('SELECT * FROM members WHERE server = ?').all(String(selectedServer.guildid));
+              let copied = 0;
+              const stmt = db.prepare(
+                `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, country, authorized, verified_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(userid, server) DO NOTHING`
+              );
+              for (const m of srcMembers) {
+                const info = stmt.run(m.userid, m.access_token, m.refresh_token, String(targetSrv.guildid), m.ip, m.discord_username, m.discord_avatar, m.country, m.authorized, m.verified_at);
+                if (info.changes > 0) copied++;
+              }
+              flash(sess, 'success', `Transferred ${copied} member record(s) to ${targetSrv.name}.`);
+            }
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, `/dashboard/members/${selectedServer.id}`));
+        }
+
+        let members = [];
+        let stats = { pullable: 0, deauthorized: 0, total: 0 };
+        let botHealth = { healthy: false, headline: 'No bot configured.', detail: 'Add a Discord Bot in Dashboard -> Bots or .env.', clientId: '' };
+        const q = String(urlObj.searchParams.get('q') || '').trim();
+        const filterStatus = urlObj.searchParams.get('status') || '';
+
+        if (selectedServer) {
+          const gid = String(selectedServer.guildid || '');
+          if (gid) {
+            stats.pullable = db.prepare('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 1').get(gid).cnt;
+            stats.deauthorized = db.prepare('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 0').get(gid).cnt;
+            stats.total = stats.pullable + stats.deauthorized;
+
+            let sql = 'SELECT * FROM members WHERE server = ?';
+            const params = [gid];
+            if (filterStatus === 'deauthorized') sql += ' AND authorized = 0';
+            if (q) {
+              sql += ' AND (userid LIKE ? OR discord_username LIKE ? OR ip LIKE ? OR email LIKE ?)';
+              const like = `%${q}%`;
+              params.push(like, like, like, like);
+            }
+            sql += ' ORDER BY id DESC LIMIT 500';
+            members = db.prepare(sql).all(...params);
+          }
+
+          const botCfg = resolveServerBotConfig(db, cfg, selectedServer);
+          botHealth.clientId = botCfg.clientId;
+          if (!botCfg.botToken) {
+            botHealth = { healthy: false, status: 'unconfigured', clientId: botCfg.clientId, headline: 'No bot connected yet.', detail: 'Assign or create a Discord bot to verify & pull members.' };
+          } else {
+            const val = await validateBotCredentials(botCfg.botToken, botCfg.clientId);
+            if (!val.valid) {
+              const isRejected = val.status === 'invalid' || val.status === 'mismatch';
+              botHealth = {
+                healthy: false,
+                status: isRejected ? 'invalid' : 'not_in_guild',
+                clientId: botCfg.clientId,
+                headline: isRejected
+                  ? 'Your bot token is invalid. Your bot may have been reset or banned.'
+                  : 'Could not verify Discord bot connection right now.',
+                detail: val.error,
+              };
+            } else if (!selectedServer.guildid) {
+              botHealth = { healthy: false, status: 'unconfigured', clientId: botCfg.clientId, headline: 'Guild ID not configured.', detail: 'Set the Discord Guild ID in Servers -> Settings.' };
+            } else {
+              const gCheck = await checkBotInGuild(botCfg.botToken, selectedServer.guildid);
+              if (!gCheck.inGuild) {
+                botHealth = { healthy: false, status: 'not_in_guild', clientId: botCfg.clientId, headline: `Bot "${val.username}" is not inside guild ${selectedServer.guildid}.`, detail: gCheck.error };
+              } else {
+                botHealth = { healthy: true, status: 'healthy', clientId: botCfg.clientId, botUsername: val.username, guildName: gCheck.guildName };
+              }
+            }
+          }
+        }
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        const bodyHtml = renderMembersView(cfg, sess, {
+          servers: allUserServers,
+          selectedServer,
+          otherServers: activeUserServers.filter((s) => !selectedServer || s.id !== selectedServer.id),
+          members,
+          stats,
+          botHealth,
+          query: q,
+          filterStatus,
+        });
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, selectedServer, flashes, 'Members', selectedServer ? 'members-' + selectedServer.id : 'members', bodyHtml));
+      }
+
+      // 3a. Create Server 4-Step Wizard (/dashboard/servers/create)
+      if (pathname === '/dashboard/servers/create' || pathname === '/dashboard/servers/create/') {
+        const userBots = db.prepare("SELECT * FROM bots WHERE owner = ? AND status = 'valid' ORDER BY id DESC").all(currentUser.username);
+        const wizardBots = [...userBots];
+        if (cfg.botToken && cfg.clientId && wizardBots.length === 0) {
+          wizardBots.push({ id: 0, name: `${cfg.appName} Default (.env)`, client_id: cfg.clientId, bot_username: 'Default Bot', bot_token: cfg.botToken });
+        }
+
+        if (!sess.srvDraft) sess.srvDraft = {};
+        if (urlObj.searchParams.get('bot_id')) sess.srvDraft.bot_id = urlObj.searchParams.get('bot_id');
+
+        let step = Number(urlObj.searchParams.get('step') || '1');
+        if (step < 1 || step > 4) step = 1;
+        let errMsg = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            errMsg = 'Invalid security token. Please try again.';
+          } else {
+            const postStep = Number(body.wizard_step || step);
+            if (postStep === 1) {
+              sess.srvDraft.bot_id = body.bot_id === '0' ? '0' : String(Number(body.bot_id));
+              saveSession(sid, sess);
+              return redirect(res, appPath(cfg, '/dashboard/servers/create?step=2'));
+            }
+            if (postStep === 2) {
+              const gid = String(body.guildid || '').trim();
+              const giveRole = body.give_role === '1';
+              const rid = giveRole ? String(body.roleid || '').trim() : '';
+              if (!/^\d{17,20}$/.test(gid)) {
+                errMsg = 'Please select a valid Discord server or enter a 17-20 digit Guild ID.';
+                step = 2;
+              } else if (db.prepare('SELECT id FROM servers WHERE guildid = ? AND deleted_at IS NULL').get(gid)) {
+                errMsg = 'An active verification server already exists for that Discord Guild ID.';
+                step = 2;
+              } else {
+                sess.srvDraft.guildid = gid;
+                sess.srvDraft.roleid = /^\d{17,20}$/.test(rid) ? rid : null;
+                saveSession(sid, sess);
+                return redirect(res, appPath(cfg, '/dashboard/servers/create?step=3'));
+              }
+            }
+            if (postStep === 3) {
+              const slug = sanitize(body.slug) || '';
+              if (!/^[A-Za-z0-9_-]{2,32}$/.test(slug)) {
+                errMsg = 'Verification URL slug must be 2-32 characters (letters, numbers, - or _).';
+                step = 3;
+              } else if (db.prepare('SELECT id FROM servers WHERE name = ? AND deleted_at IS NULL').get(slug)) {
+                errMsg = `The link "/v/${slug}" is already taken. Please pick another URL.`;
+                step = 3;
+              } else {
+                const chosenBot = wizardBots.find((b) => String(b.id) === String(sess.srvDraft.bot_id || '')) || wizardBots[0];
+                let picUrl = '/assets/default-avatar.svg';
+                if (chosenBot?.bot_token && sess.srvDraft.guildid) {
+                  const gInfo = await checkBotInGuild(chosenBot.bot_token, sess.srvDraft.guildid);
+                  if (gInfo.iconUrl) picUrl = gInfo.iconUrl;
+                }
+                const dbBotId = chosenBot && chosenBot.id > 0 ? chosenBot.id : null;
+                const ins = db.prepare(
+                  'INSERT INTO servers (owner, name, guildid, roleid, pic, bot_id) VALUES (?, ?, ?, ?, ?, ?)'
+                ).run(currentUser.username, slug, sess.srvDraft.guildid, sess.srvDraft.roleid || null, picUrl, dbBotId);
+                sess.srvDraft.createdId = Number(ins.lastInsertRowid);
+                saveSession(sid, sess);
+                return redirect(res, appPath(cfg, '/dashboard/servers/create?step=4'));
+              }
+            }
+          }
+        }
+
+        let guilds = [];
+        let roles = [];
+        if (step === 2) {
+          const chosenBot = wizardBots.find((b) => String(b.id) === String(sess.srvDraft.bot_id || '')) || wizardBots[0];
+          if (!chosenBot) return redirect(res, appPath(cfg, '/dashboard/servers/create?step=1'));
+          const gRes = await fetchBotGuilds(chosenBot.bot_token);
+          if (gRes.ok) guilds = gRes.guilds;
+          else errMsg = errMsg || gRes.error;
+          const targetGid = sess.srvDraft.guildid || guilds[0]?.id;
+          if (targetGid) {
+            const rRes = await fetchGuildRoles(chosenBot.bot_token, targetGid);
+            if (rRes.ok) roles = rRes.roles;
+          }
+        }
+
+        let createdServer = null;
+        if (step === 4 && sess.srvDraft.createdId) {
+          createdServer = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ?').get(sess.srvDraft.createdId, currentUser.username);
+        }
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Create Server',
+            'servers',
+            renderCreateServerWizard(cfg, sess, { step, bots: wizardBots, draft: sess.srvDraft, guilds, roles, createdServer, errMsg })
+          )
+        );
+      }
+
+      // 3. Servers (/dashboard/servers)
+      if (pathname === '/dashboard/servers' || pathname === '/dashboard/servers/') {
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('create_server' in body) {
+            const name = sanitize(body.appname) || '';
+            const guildid = String(body.guildid || '').trim();
+            const roleid = String(body.roleid || '').trim();
+            const botId = body.bot_id ? Number(body.bot_id) : null;
+            if (!/^[A-Za-z0-9_-]{2,32}$/.test(name)) flash(sess, 'error', 'Invalid slug name (2-32 alphanumeric/-/_).');
+            else if (!/^\d{17,20}$/.test(guildid)) flash(sess, 'error', 'Guild ID must be a 17-20 digit Discord snowflake.');
+            else if (roleid && !/^\d{17,20}$/.test(roleid)) flash(sess, 'error', 'Role ID must be 17-20 digits.');
+            else if (db.prepare('SELECT id FROM servers WHERE owner = ? AND name = ?').get(currentUser.username, name)) flash(sess, 'error', 'You already own a server with that name.');
+            else if (db.prepare('SELECT id FROM servers WHERE guildid = ? AND deleted_at IS NULL').get(guildid)) flash(sess, 'error', 'Another active server already registered that Guild ID.');
+            else {
+              db.prepare('INSERT INTO servers (owner, name, guildid, roleid, bot_id) VALUES (?, ?, ?, ?, ?)').run(currentUser.username, name, guildid, roleid || null, botId);
+              flash(sess, 'success', `Server "${name}" created!`);
+            }
+          } else if ('updatesettings' in body) {
+            const id = Number(body.server_id);
+            const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ?').get(id, currentUser.username);
+            if (srv) {
+              const name = sanitize(body.name) || srv.name;
+              const guildid = String(body.serv || '').trim();
+              const roleid = String(body.rol || '').trim();
+              const pic = String(body.ico || '/assets/default-avatar.svg').trim() || '/assets/default-avatar.svg';
+              const redir = String(body.redirect || '').trim();
+              const wh = String(body.wh || '').trim();
+              const vpn = body.vpncheck === '1' ? 1 : 0;
+              const cat = sanitize(body.category) || null;
+              const customEmoji = String(body.custom_emoji || '🛡️').trim().slice(0, 64) || '🛡️';
+              const botId = body.bot_id ? Number(body.bot_id) : null;
+
+              if (!/^[A-Za-z0-9_-]{2,32}$/.test(name)) flash(sess, 'error', 'Invalid slug name.');
+              else if (db.prepare('SELECT id FROM servers WHERE name = ? AND id != ? AND deleted_at IS NULL').get(name, id)) flash(sess, 'error', 'That verify URL slug is already taken.');
+              else if (!/^\d{17,20}$/.test(guildid)) flash(sess, 'error', 'Invalid Guild ID.');
+              else if (roleid && !/^\d{17,20}$/.test(roleid)) flash(sess, 'error', 'Invalid Role ID.');
+              else if (redir && !isValidHttpUrl(redir)) flash(sess, 'error', 'Invalid Redirect URL.');
+              else if (wh && !isValidHttpUrl(wh)) flash(sess, 'error', 'Invalid Webhook URL.');
+              else {
+                db.prepare('UPDATE servers SET name = ?, guildid = ?, roleid = ?, pic = ?, redirecturl = ?, webhook = ?, vpncheck = ?, category = ?, custom_emoji = ?, bot_id = ? WHERE id = ? AND owner = ?').run(
+                  name, guildid, roleid || null, pic, redir || null, wh || null, vpn, cat, customEmoji, botId, id, currentUser.username
+                );
+                if (srv.guildid && srv.guildid !== guildid) {
+                  db.prepare('UPDATE members SET server = ? WHERE server = ?').run(guildid, String(srv.guildid));
+                  db.prepare('UPDATE blacklist SET server = ? WHERE server = ?').run(guildid, String(srv.guildid));
+                }
+                flash(sess, 'success', `Updated settings for "${name}".`);
+              }
+            }
+          } else if ('clone_server' in body) {
+            const src = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ?').get(Number(body.source_id), currentUser.username);
+            const newName = sanitize(body.new_name) || '';
+            if (!src || !/^[A-Za-z0-9_-]{2,32}$/.test(newName)) flash(sess, 'error', 'Invalid clone name.');
+            else if (db.prepare('SELECT id FROM servers WHERE name = ? AND deleted_at IS NULL').get(newName)) flash(sess, 'error', 'Server slug already exists.');
+            else {
+              const botId = body.bot_id ? Number(body.bot_id) : src.bot_id;
+              db.prepare('INSERT INTO servers (owner, name, guildid, roleid, redirecturl, pic, vpncheck, webhook, bot_id, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+                currentUser.username, newName, src.guildid, src.roleid, src.redirecturl, src.pic, src.vpncheck, src.webhook, botId, src.category
+              );
+              flash(sess, 'success', `Cloned settings into "${newName}".`);
+            }
+          } else if ('set_category' in body) {
+            db.prepare('UPDATE servers SET category = ? WHERE id = ? AND owner = ?').run(sanitize(body.category), Number(body.server_id), currentUser.username);
+            flash(sess, 'success', 'Server category updated.');
+          } else if ('delete_server_id' in body) {
+            const delSrv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ?').get(Number(body.delete_server_id), currentUser.username);
+            db.prepare("UPDATE servers SET deleted_at = datetime('now') WHERE id = ? AND owner = ?").run(Number(body.delete_server_id), currentUser.username);
+            if (delSrv?.deletion_alert && getPublicEmailStatus(cfg).configured) {
+              sendSecurityAlertEmail(cfg, {
+                to: currentUser.email,
+                username: currentUser.username,
+                eventTitle: `Server Deleted: ${delSrv.name}`,
+                eventDetail: `Your server "${delSrv.display_name || delSrv.name}" (Guild ${delSrv.guildid || 'unlinked'}) was moved to Deleted Servers.`,
+                ip: getClientIp(req, cfg.useCloudflare),
+                settingsUrl: `${cfg.appUrl}/dashboard/servers?deleted=1`,
+              }).catch(() => {});
+            }
+            flash(sess, 'success', 'Server moved to Deleted.');
+          } else if ('restore_server' in body) {
+            db.prepare('UPDATE servers SET deleted_at = NULL WHERE id = ? AND owner = ?').run(Number(body.restore_server), currentUser.username);
+            flash(sess, 'success', 'Server restored!');
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/servers'));
+        }
+
+        const bots = db.prepare('SELECT * FROM bots WHERE owner = ? ORDER BY id DESC').all(currentUser.username);
+        const showDeleted = urlObj.searchParams.get('deleted') === '1';
+        const selectedCategory = urlObj.searchParams.get('category') || '';
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Servers', 'servers', renderServersView(cfg, sess, { servers: allUserServers, bots, showDeleted, selectedCategory })));
+      }
+
+      // 3b. Per-Server 6-Tab Settings (/dashboard/servers/:id/settings)
+      const srvSettingsMatch = pathname.match(/^\/dashboard\/servers\/(\d+)\/settings\/?$/);
+      if (srvSettingsMatch) {
+        const sidNum = Number(srvSettingsMatch[1]);
+        const srv = db.prepare('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL').get(sidNum, currentUser.username);
+        if (!srv) {
+          flash(sess, 'error', 'Server not found.');
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/servers'));
+        }
+
+        const activeTab = urlObj.searchParams.get('tab') || 'general';
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          const nextTab = String(body.active_tab || activeTab || 'general');
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('save_general' in body) {
+            const name = sanitize(body.name) || srv.name;
+            const displayName = sanitize(body.display_name) || name;
+            const guildid = String(body.guildid || '').trim();
+            const roleid = String(body.roleid || '').trim();
+            const verifyAction = body.verify_action === 'remove' ? 'remove' : 'give';
+            const botId = body.bot_id ? Number(body.bot_id) : null;
+
+            if (!/^[A-Za-z0-9_-]{2,32}$/.test(name)) flash(sess, 'error', 'Verification slug must be 2-32 chars (letters, numbers, - or _).');
+            else if (db.prepare('SELECT id FROM servers WHERE name = ? AND id != ? AND deleted_at IS NULL').get(name, sidNum)) flash(sess, 'error', 'That verify URL slug is already taken.');
+            else if (!/^\d{17,20}$/.test(guildid)) flash(sess, 'error', 'Please enter a valid 17-20 digit Discord Guild ID.');
+            else if (roleid && !/^\d{17,20}$/.test(roleid)) flash(sess, 'error', 'Invalid Verified Role ID.');
+            else {
+              db.prepare('UPDATE servers SET name = ?, display_name = ?, guildid = ?, roleid = ?, verify_action = ?, bot_id = ? WHERE id = ? AND owner = ?').run(
+                name, displayName, guildid, roleid || null, verifyAction, botId, sidNum, currentUser.username
+              );
+              if (srv.guildid && srv.guildid !== guildid) {
+                db.prepare('UPDATE members SET server = ? WHERE server = ?').run(guildid, String(srv.guildid));
+                db.prepare('UPDATE blacklist SET server = ? WHERE server = ?').run(guildid, String(srv.guildid));
+              }
+              flash(sess, 'success', 'General settings saved!');
+            }
+          } else if ('save_customize' in body) {
+            const displayName = sanitize(body.display_name) || srv.name;
+            const verifyBio = sanitize(body.verify_bio) || null;
+            const pic = String(body.pic || '/assets/default-avatar.svg').trim() || '/assets/default-avatar.svg';
+            const bannerUrl = String(body.banner_url || '').trim();
+            const buttonText = sanitize(body.button_text) || 'Verify with Discord';
+            const accentColor = /^#[0-9a-fA-F]{6}$/.test(String(body.accent_color || '')) ? body.accent_color : '#4f46e5';
+            const parsedSocials = String(body.social_links || '')
+              .split(/\r?\n/)
+              .map((line) => {
+                const idx = line.indexOf('|');
+                if (idx <= 0) return null;
+                const label = line.slice(0, idx).trim();
+                const url = line.slice(idx + 1).trim();
+                return label && isValidHttpUrl(url) ? { label: label.slice(0, 32), url } : null;
+              })
+              .filter(Boolean)
+              .slice(0, 6);
+
+            if (bannerUrl && !isValidHttpUrl(bannerUrl)) flash(sess, 'error', 'Banner background must be a valid HTTP/HTTPS URL.');
+            else {
+              db.prepare(
+                'UPDATE servers SET display_name = ?, verify_bio = ?, pic = ?, banner_url = ?, button_text = ?, accent_color = ?, social_links_json = ? WHERE id = ? AND owner = ?'
+              ).run(
+                displayName,
+                verifyBio,
+                pic,
+                bannerUrl || null,
+                buttonText,
+                accentColor,
+                parsedSocials.length ? JSON.stringify(parsedSocials) : null,
+                sidNum,
+                currentUser.username
+              );
+              flash(sess, 'success', 'Verification page appearance published!');
+            }
+          } else if ('save_security' in body) {
+            const ageDays = Math.max(0, Math.min(3650, Math.floor(Number(body.min_account_age_days) || 0)));
+            db.prepare(
+              `UPDATE servers SET
+                 min_account_age_days = ?, require_captcha = ?, close_on_complete = ?,
+                 vpncheck = ?, block_mobile = ?, remove_unauth_role = ?,
+                 block_scammers = ?, alt_detect = ?, no_role_alts = ?
+               WHERE id = ? AND owner = ?`
+            ).run(
+              ageDays,
+              body.require_captcha ? 1 : 0,
+              body.close_on_complete ? 1 : 0,
+              body.vpncheck ? 1 : 0,
+              body.block_mobile ? 1 : 0,
+              body.remove_unauth_role ? 1 : 0,
+              body.block_scammers ? 1 : 0,
+              body.alt_detect ? 1 : 0,
+              body.no_role_alts ? 1 : 0,
+              sidNum,
+              currentUser.username
+            );
+            flash(sess, 'success', 'Security settings updated!');
+          } else if ('save_firewall' in body) {
+            const fwMode = ['off', 'block', 'allow'].includes(body.firewall_mode) ? body.firewall_mode : 'off';
+            const fwCountries = String(body.firewall_countries || '').trim().slice(0, 500);
+            db.prepare('UPDATE servers SET firewall_mode = ?, firewall_countries = ? WHERE id = ? AND owner = ?').run(
+              fwMode, fwCountries, sidNum, currentUser.username
+            );
+            flash(sess, 'success', 'Geo-firewall rules saved!');
+          } else if ('fw_add_rule' in body) {
+            const u = sanitize(body.fw_user) || '0';
+            const ipAddr = String(body.fw_ip || '').trim() || '0';
+            const reason = sanitize(body.fw_reason) || 'Firewall rule';
+            if (!srv.guildid) flash(sess, 'error', 'Configure Guild ID in General tab first.');
+            else if (u === '0' && ipAddr === '0') flash(sess, 'error', 'Provide a Discord User ID or IP Address.');
+            else {
+              db.prepare('INSERT INTO blacklist (user, ip, server, reason) VALUES (?, ?, ?, ?)').run(u, ipAddr, String(srv.guildid), reason);
+              flash(sess, 'success', 'Blacklist rule added!');
+            }
+          } else if ('fw_del_rule' in body) {
+            if (srv.guildid) {
+              db.prepare('DELETE FROM blacklist WHERE id = ? AND server = ?').run(Number(body.fw_del_rule), String(srv.guildid));
+              flash(sess, 'success', 'Rule removed.');
+            }
+          } else if ('save_messages' in body) {
+            const pTitle = sanitize(body.verify_panel_title) || null;
+            const pDesc = String(body.verify_panel_desc || '').trim().slice(0, 2000) || null;
+            const pCol = /^#[0-9a-fA-F]{6}$/.test(String(body.verify_panel_color || '')) ? body.verify_panel_color : '#4f46e5';
+            const cEmoji = String(body.custom_emoji || '🛡️').trim().slice(0, 64) || '🛡️';
+            const logTpl = String(body.verify_log_template || '').trim().slice(0, 500) || null;
+            db.prepare(
+              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ? AND owner = ?'
+            ).run(pTitle, pDesc, pCol, cEmoji, logTpl, sidNum, currentUser.username);
+            flash(sess, 'success', 'Message templates saved!');
+          } else if ('send_verify_panel' in body) {
+            const botCfg = resolveServerBotConfig(db, cfg, srv);
+            const chId = String(body.panel_channel_id || '').trim();
+            const pTitle = sanitize(body.verify_panel_title) || `Verify in ${srv.display_name || srv.name}`;
+            const pDesc = String(body.verify_panel_desc || '').trim().slice(0, 2000) || 'Click the Verify button below to verify your account.';
+            const pCol = /^#[0-9a-fA-F]{6}$/.test(String(body.verify_panel_color || '')) ? body.verify_panel_color : '#4f46e5';
+            const cEmoji = String(body.custom_emoji || '🛡️').trim().slice(0, 64) || '🛡️';
+            const logTpl = String(body.verify_log_template || '').trim().slice(0, 500) || null;
+            db.prepare(
+              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ? AND owner = ?'
+            ).run(pTitle, pDesc, pCol, cEmoji, logTpl, sidNum, currentUser.username);
+
+            const vLink = `${cfg.appUrl}${appPath(cfg, `/v/${encodeURIComponent(srv.name)}`)}`;
+            const colorInt = Number.parseInt(pCol.slice(1), 16) || 0x4f46e5;
+            const sent = await sendChannelMessage(botCfg.botToken, chId, {
+              embeds: [{
+                title: `${cEmoji && !cEmoji.startsWith('<') ? `${cEmoji} ` : ''}${pTitle}`,
+                description: pDesc,
+                color: colorInt,
+                footer: { text: `${cfg.appName} Verification` },
+              }],
+              components: [{
+                type: 1,
+                components: [{
+                  type: 2,
+                  style: 5,
+                  label: srv.button_text || 'Verify',
+                  url: vLink,
+                }],
+              }],
+            });
+            if (sent.ok) flash(sess, 'success', 'Verification embed posted to Discord channel!');
+            else flash(sess, 'error', `Could not post embed: ${sent.error}`);
+          } else if ('connect_webhook_channel' in body) {
+            const botCfg = resolveServerBotConfig(db, cfg, srv);
+            const chId = String(body.webhook_channel_id || '').trim();
+            const whRes = await createChannelWebhook(botCfg.botToken, chId, `${cfg.appName} Logs`);
+            if (whRes.ok) {
+              db.prepare('UPDATE servers SET webhook = ? WHERE id = ? AND owner = ?').run(whRes.url, sidNum, currentUser.username);
+              flash(sess, 'success', 'Discord channel webhook connected!');
+            } else {
+              flash(sess, 'error', `Webhook creation failed: ${whRes.error}`);
+            }
+          } else if ('save_extra' in body) {
+            const autoPullGuild = String(body.auto_pull_guild_id || '').trim();
+            const gwGuild = String(body.gateway_guild_id || '').trim();
+            const redir = String(body.redirecturl || '').trim();
+            const wh = String(body.webhook || '').trim();
+            const remSec = Math.max(0, Math.min(3600, Math.floor(Number(body.reminder_seconds) || 0)));
+            const vRole = String(body.notify_verify_role_id || '').trim();
+            const bRole = String(body.notify_block_role_id || '').trim();
+
+            if (redir && !isValidHttpUrl(redir)) flash(sess, 'error', 'Invalid Redirect URL.');
+            else if (wh && !isValidHttpUrl(wh)) flash(sess, 'error', 'Invalid Webhook URL.');
+            else {
+              db.prepare(
+                `UPDATE servers SET
+                   auto_pull_guild_id = ?, deletion_alert = ?, welcome_dm = ?, reminder_seconds = ?,
+                   gateway_guild_id = ?, redirecturl = ?, webhook = ?, notify_verify_role_id = ?, notify_block_role_id = ?
+                 WHERE id = ? AND owner = ?`
+              ).run(
+                autoPullGuild || null,
+                body.deletion_alert ? 1 : 0,
+                body.welcome_dm ? 1 : 0,
+                remSec,
+                gwGuild || null,
+                redir || null,
+                wh || null,
+                vRole || null,
+                bRole || null,
+                sidNum,
+                currentUser.username
+              );
+              flash(sess, 'success', 'Extra settings saved!');
+            }
+          }
+
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, `/dashboard/servers/${sidNum}/settings?tab=${encodeURIComponent(nextTab)}`));
+        }
+
+        const bots = db.prepare('SELECT * FROM bots WHERE owner = ? ORDER BY id DESC').all(currentUser.username);
+        const assignedBot = srv.bot_id ? bots.find((b) => b.id === srv.bot_id) : bots[0] || null;
+        const botCfg = resolveServerBotConfig(db, cfg, srv);
+
+        let guilds = [];
+        let botHealth = { healthy: false, detail: 'Assign a bot and invite it to your Discord server first.' };
+        let channels = [];
+        if (botCfg.botToken) {
+          const gRes = await fetchBotGuilds(botCfg.botToken);
+          if (gRes.ok) guilds = gRes.guilds || [];
+          if (srv.guildid) {
+            const chk = await checkBotInGuild(botCfg.botToken, srv.guildid);
+            if (chk.inGuild) {
+              botHealth = { healthy: true, guildName: chk.guildName, roles: chk.roles };
+              const chRes = await fetchGuildChannels(botCfg.botToken, srv.guildid);
+              if (chRes.ok) channels = chRes.channels || [];
+            } else {
+              botHealth = { healthy: false, detail: chk.error || 'Invite the bot into this Discord server first.' };
+            }
+          }
+        }
+
+        const blacklistEntries = srv.guildid
+          ? db.prepare('SELECT * FROM blacklist WHERE server = ? ORDER BY id DESC').all(String(srv.guildid))
+          : [];
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        const bodyHtml = renderServerSettingsView(cfg, sess, {
+          server: srv,
+          bots,
+          assignedBot,
+          botHealth,
+          guilds,
+          roles: botHealth.roles || [],
+          channels,
+          blacklistEntries,
+          activeTab,
+        });
+        return sendHtml(
+          res,
+          renderAppShell(cfg, currentUser, allUserServers, srv, flashes, `${srv.display_name || srv.name} Settings`, 'servers', bodyHtml)
+        );
+      }
+
+      // 4a. Create Bot 3-Step Wizard (/dashboard/bots/add)
+      if (pathname === '/dashboard/bots/add' || pathname === '/dashboard/bots/add/') {
+        if (!sess.botDraft) sess.botDraft = {};
+        let step = Number(urlObj.searchParams.get('step') || '1');
+        if (step < 1 || step > 3) step = 1;
+        let errMsg = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            errMsg = 'Invalid security token.';
+          } else {
+            const postStep = Number(body.wizard_step || step);
+            if (postStep === 1) {
+              const token = String(body.bot_token || '').trim();
+              const check = await validateBotCredentials(token);
+              if (!check.valid) {
+                errMsg = check.error || 'Invalid Discord Bot Token.';
+                step = 1;
+              } else {
+                sess.botDraft = {
+                  bot_token: token,
+                  client_id: check.clientId,
+                  bot_username: check.username,
+                  appName: check.appName,
+                  bot_avatar: check.avatarUrl,
+                };
+                saveSession(sid, sess);
+                return redirect(res, appPath(cfg, '/dashboard/bots/add?step=2'));
+              }
+            } else if (postStep === 2) {
+              const secret = String(body.client_secret || '').trim();
+              if (secret.length < 10) {
+                errMsg = 'Please enter a valid Discord OAuth2 Client Secret.';
+                step = 2;
+              } else {
+                sess.botDraft.client_secret = secret;
+                saveSession(sid, sess);
+                return redirect(res, appPath(cfg, '/dashboard/bots/add?step=3'));
+              }
+            } else if (postStep === 3) {
+              const d = sess.botDraft;
+              if (!d?.bot_token || !d?.client_id || !d?.client_secret) {
+                return redirect(res, appPath(cfg, '/dashboard/bots/add?step=1'));
+              }
+              const botName = sanitize(body.bot_name) || d.appName || d.bot_username || 'AuthBot';
+              db.prepare(
+                "INSERT INTO bots (owner, name, client_id, client_secret, bot_token, bot_username, bot_avatar, status, last_error, last_checked) VALUES (?, ?, ?, ?, ?, ?, ?, 'valid', NULL, datetime('now'))"
+              ).run(currentUser.username, botName, d.client_id, d.client_secret, d.bot_token, d.bot_username || null, d.bot_avatar || null);
+              sess.botDraft = null;
+              await syncBotsGateway();
+              flash(sess, 'success', `Bot "${botName}" connected! Now create your server.`);
+              saveSession(sid, sess);
+              return redirect(res, appPath(cfg, '/dashboard/bots'));
+            }
+          }
+        }
+
+        if (step > 1 && !sess.botDraft?.bot_token) return redirect(res, appPath(cfg, '/dashboard/bots/add?step=1'));
+        if (step === 3 && !sess.botDraft?.client_secret) return redirect(res, appPath(cfg, '/dashboard/bots/add?step=2'));
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Create Your Bot',
+            'bots',
+            renderCreateBotWizard(cfg, sess, { step, draft: sess.botDraft, errMsg })
+          )
+        );
+      }
+
+      // 4b. Leave Bot Server(s) (/dashboard/bots/:id/leave)
+      const leaveBotMatch = pathname.match(/^\/dashboard\/bots\/(\d+)\/leave\/?$/);
+      if (leaveBotMatch) {
+        const bot = db.prepare('SELECT * FROM bots WHERE id = ? AND owner = ?').get(Number(leaveBotMatch[1]), currentUser.username);
+        if (!bot) return redirect(res, appPath(cfg, '/dashboard/bots'));
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (verifyCsrf(sess, body) && body.leave_guild_id) {
+            const resLeave = await leaveBotGuild(bot.bot_token, String(body.leave_guild_id).trim());
+            flash(sess, resLeave.ok ? 'success' : 'error', resLeave.ok ? `Bot left guild ${body.leave_guild_id}.` : `Failed to leave: ${resLeave.error}`);
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, `/dashboard/bots/${bot.id}/leave`));
+        }
+
+        const gRes = await fetchBotGuilds(bot.bot_token);
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Leave Server(s)',
+            'bots',
+            renderLeaveBotGuildsView(cfg, sess, { bot, guilds: gRes.guilds, errMsg: gRes.error })
+          )
+        );
+      }
+
+      // 4. Bots (/dashboard/bots)
+      if (pathname === '/dashboard/bots' || pathname === '/dashboard/bots/') {
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('add_bot' in body) {
+            const name = sanitize(body.name) || '';
+            const cid = String(body.client_id || '').trim();
+            const csec = String(body.client_secret || '').trim();
+            const tok = String(body.bot_token || '').trim();
+            if (!name || !/^\d{17,20}$/.test(cid) || !csec || !tok) {
+              flash(sess, 'error', 'All bot fields are required and Client ID must be 17-20 digits.');
+            } else {
+              const check = await validateBotCredentials(tok, cid);
+              db.prepare(
+                "INSERT INTO bots (owner, name, client_id, client_secret, bot_token, bot_username, bot_avatar, status, last_error, last_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+              ).run(currentUser.username, name, cid, csec, tok, check.username || null, check.avatarUrl || null, check.status, check.error || null);
+              await syncBotsGateway();
+              flash(sess, check.valid ? 'success' : 'error', check.valid ? `Bot "${check.username}" validated and connected!` : `Saved bot, but validation failed: ${check.error}`);
+            }
+          } else if ('test_bot' in body) {
+            const b = db.prepare('SELECT * FROM bots WHERE id = ? AND owner = ?').get(Number(body.test_bot), currentUser.username);
+            if (b) {
+              const check = await validateBotCredentials(b.bot_token, b.client_id);
+              db.prepare("UPDATE bots SET bot_username = ?, bot_avatar = ?, status = ?, last_error = ?, last_checked = datetime('now') WHERE id = ?").run(
+                check.username || null, check.avatarUrl || null, check.status, check.error || null, b.id
+              );
+              await syncBotsGateway();
+              flash(sess, check.valid ? 'success' : 'error', check.valid ? `Bot "${check.username}" is online and valid!` : `Validation failed: ${check.error}`);
+            }
+          } else if ('delete_bot' in body) {
+            db.prepare('UPDATE servers SET bot_id = NULL WHERE bot_id = ? AND owner = ?').run(Number(body.delete_bot), currentUser.username);
+            db.prepare('DELETE FROM bots WHERE id = ? AND owner = ?').run(Number(body.delete_bot), currentUser.username);
+            await syncBotsGateway();
+            flash(sess, 'success', 'Bot removed.');
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/bots'));
+        }
+
+        const bots = db.prepare('SELECT * FROM bots WHERE owner = ? ORDER BY id DESC').all(currentUser.username);
+        let envBot = { configured: Boolean(cfg.botToken || cfg.clientId), clientId: cfg.clientId, valid: false, username: null, avatarUrl: null, error: null, inviteUrl: cfg.discordInvite };
+        if (cfg.botToken) {
+          const chk = await validateBotCredentials(cfg.botToken, cfg.clientId);
+          envBot = { ...envBot, valid: chk.valid, username: chk.username, avatarUrl: chk.avatarUrl, error: chk.error };
+        } else if (cfg.clientId) {
+          envBot.error = 'DISCORD_BOT_TOKEN not set in .env.';
+        }
+
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Bots', 'bots', renderBotsView(cfg, sess, { bots, envBot })));
+      }
+
+      // 5. Backups (/dashboard/backups)
+      if (pathname === '/dashboard/backups' || pathname === '/dashboard/backups/') {
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (verifyCsrf(sess, body) && 'download_json' in body) {
+            const gids = activeUserServers.map((s) => s.guildid).filter(Boolean).map(String);
+            const members = gids.length ? db.prepare(`SELECT userid, discord_username, server, ip, country, authorized, verified_at FROM members WHERE server IN (${gids.map(() => '?').join(',')})`).all(...gids) : [];
+            const blacklist = gids.length ? db.prepare(`SELECT user, ip, server, reason, created_at FROM blacklist WHERE server IN (${gids.map(() => '?').join(',')})`).all(...gids) : [];
+            addAuditLog(currentUser.username, 'backup', `Exported JSON backup (${activeUserServers.length} servers, ${members.length} members)`);
+            const payload = JSON.stringify({ exported_at: new Date().toISOString(), owner: currentUser.username, servers: activeUserServers, members, blacklist }, null, 2);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Disposition': `attachment; filename="revcord-backup-${Date.now()}.json"`,
+            });
+            res.end(payload);
+            return;
+          }
+        }
+        const serversWithCounts = activeUserServers.map((s) => ({
+          ...s,
+          member_count: s.guildid ? db.prepare('SELECT COUNT(*) AS cnt FROM members WHERE server = ?').get(String(s.guildid)).cnt : 0,
+        }));
+        const history = db.prepare("SELECT * FROM audit_logs WHERE owner = ? AND event_type IN ('backup','pull') ORDER BY id DESC LIMIT 50").all(currentUser.username);
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Backups', 'backups', renderBackupsView(cfg, sess, { servers: serversWithCounts, history })));
+      }
+
+      // 6. Logs (/dashboard/logs)
+      if (pathname === '/dashboard/logs' || pathname === '/dashboard/logs/') {
+        const eventFilter = String(urlObj.searchParams.get('event') || '');
+        const logs = eventFilter
+          ? db.prepare('SELECT * FROM audit_logs WHERE owner = ? AND event_type = ? ORDER BY id DESC LIMIT 100').all(currentUser.username, eventFilter)
+          : db.prepare('SELECT * FROM audit_logs WHERE owner = ? ORDER BY id DESC LIMIT 100').all(currentUser.username);
+        const errors = currentUser.admin ? db.prepare('SELECT * FROM errors ORDER BY ID DESC LIMIT 30').all() : [];
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Logs', 'logs', renderLogsView(cfg, { logs, errors, eventFilter })));
+      }
+
+      // 7. Blacklist (/dashboard/blacklist)
+      if (pathname === '/dashboard/blacklist' || pathname === '/dashboard/blacklist/') {
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('deleteblack' in body) {
+            const row = db.prepare('SELECT b.id FROM blacklist b JOIN servers s ON b.server = s.guildid WHERE b.id = ? AND s.owner = ?').get(Number(body.deleteblack), currentUser.username);
+            if (row) {
+              db.prepare('DELETE FROM blacklist WHERE id = ?').run(row.id);
+              flash(sess, 'success', 'Blacklist rule removed.');
+            }
+          } else if ('addblack' in body) {
+            const gid = String(body.guildid || '').trim();
+            const owned = activeUserServers.find((s) => String(s.guildid) === gid);
+            const bUser = String(body.black_user || '0').trim() || '0';
+            const bIp = String(body.black_ip || '').trim();
+            const bReason = sanitize(body.black_reason) || 'Manual ban';
+            if (!owned) flash(sess, 'error', 'Server not found.');
+            else if (!/^\d+$/.test(bUser)) flash(sess, 'error', 'User ID must be numeric.');
+            else if (!bIp && bUser === '0') flash(sess, 'error', 'Provide User ID or IP.');
+            else if (bIp && !isValidIp(bIp)) flash(sess, 'error', 'Invalid IP address.');
+            else {
+              db.prepare('INSERT INTO blacklist (user, ip, server, reason) VALUES (?, ?, ?, ?)').run(bUser, bIp || '0.0.0.0', gid, bReason);
+              flash(sess, 'success', 'Blacklist rule added.');
+            }
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/blacklist'));
+        }
+
+        const gids = activeUserServers.map((s) => s.guildid).filter(Boolean).map(String);
+        const srvByGid = new Map(activeUserServers.map((s) => [String(s.guildid), s.name]));
+        const entries = gids.length
+          ? db.prepare(`SELECT * FROM blacklist WHERE server IN (${gids.map(() => '?').join(',')}) ORDER BY id DESC`).all(...gids).map((e) => ({ ...e, server_name: srvByGid.get(String(e.server)) || e.server }))
+          : [];
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Blacklist', 'blacklist', renderBlacklistView(cfg, sess, { servers: activeUserServers, entries })));
+      }
+
+      // 8. Account Settings (/dashboard/settings)
+      if (pathname === '/dashboard/settings' || pathname === '/dashboard/settings/') {
+        let showEnableQr = null;
+        let showDisable2fa = false;
+        let newRawKey = sess.newRawKey || null;
+        sess.newRawKey = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+
+          if ('save_email_settings' in body) {
+            if (!currentUser.admin) {
+              flash(sess, 'error', 'Admin privileges required to configure server email transport.');
+            } else {
+              saveEmailSettings(body);
+              flash(sess, 'success', 'Email delivery configuration saved! Click Send Test Email to verify.');
+            }
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('send_test_email' in body) {
+            const testRes = await sendTestEmail(cfg, { to: currentUser.email, username: currentUser.username });
+            if (testRes.ok) {
+              flash(sess, 'success', `Test email sent to ${currentUser.email} via ${testRes.provider.toUpperCase()}!`);
+            } else {
+              flash(sess, 'error', `Email test failed (${testRes.provider}): ${testRes.error}`);
+            }
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('create_api_key' in body) {
+            const label = sanitize(body.key_name) || 'API Key';
+            const rawKey = 'rc_live_' + crypto.randomBytes(24).toString('hex');
+            const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+            db.prepare('INSERT INTO api_keys (owner, name, key_prefix, key_hash) VALUES (?, ?, ?, ?)').run(currentUser.username, label, rawKey.slice(0, 14), keyHash);
+            sess.newRawKey = rawKey;
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('change_pw' in body) {
+            const pw = String(body.pw || '');
+            if (pw.length < 6) flash(sess, 'error', 'Password must be at least 6 characters.');
+            else {
+              db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashPassword(pw), currentUser.id);
+              if (currentUser.notify_account && getPublicEmailStatus(cfg).configured) {
+                sendSecurityAlertEmail(cfg, {
+                  to: currentUser.email,
+                  username: currentUser.username,
+                  eventTitle: 'Password Updated',
+                  eventDetail: 'Your RevCord account password was changed from Dashboard Settings.',
+                  ip: getClientIp(req, cfg.useCloudflare),
+                  settingsUrl: `${cfg.appUrl}/dashboard/settings`,
+                }).catch(() => {});
+              }
+              flash(sess, 'success', 'Password updated!');
+            }
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('change_email' in body) {
+            const email = String(body.email || '').trim();
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) flash(sess, 'error', 'Invalid email address.');
+            else if (db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, currentUser.id)) flash(sess, 'error', 'Email already in use.');
+            else {
+              db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, currentUser.id);
+              if (currentUser.notify_account && getPublicEmailStatus(cfg).configured) {
+                sendSecurityAlertEmail(cfg, {
+                  to: email,
+                  username: currentUser.username,
+                  eventTitle: 'Primary Email Updated',
+                  eventDetail: `Your RevCord email was changed to ${email}.`,
+                  ip: getClientIp(req, cfg.useCloudflare),
+                  settingsUrl: `${cfg.appUrl}/dashboard/settings`,
+                }).catch(() => {});
+              }
+              flash(sess, 'success', 'Email updated!');
+            }
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('change_un' in body) {
+            const newUn = sanitize(body.username) || '';
+            if (!/^[A-Za-z0-9_-]{3,32}$/.test(newUn)) flash(sess, 'error', 'Username must be 3-32 characters.');
+            else if (db.prepare('SELECT id FROM users WHERE username = ? AND id != ?').get(newUn, currentUser.id)) flash(sess, 'error', 'Username already taken.');
+            else {
+              db.prepare('UPDATE users SET username = ? WHERE id = ?').run(newUn, currentUser.id);
+              db.prepare('UPDATE servers SET owner = ? WHERE owner = ?').run(newUn, currentUser.username);
+              db.prepare('UPDATE bots SET owner = ? WHERE owner = ?').run(newUn, currentUser.username);
+              db.prepare('UPDATE api_keys SET owner = ? WHERE owner = ?').run(newUn, currentUser.username);
+              db.prepare('UPDATE audit_logs SET owner = ? WHERE owner = ?').run(newUn, currentUser.username);
+              sess.username = newUn;
+              flash(sess, 'success', `Username updated to ${newUn}.`);
+            }
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('regen_recovery' in body) {
+            const rk = 'RC-' + crypto.randomBytes(12).toString('hex').toUpperCase();
+            db.prepare('UPDATE users SET recovery_key = ? WHERE id = ?').run(rk, currentUser.id);
+            flash(sess, 'success', 'New recovery key generated.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('save_prefs' in body) {
+            db.prepare('UPDATE users SET notify_account = ?, notify_verify = ?, notify_security = ? WHERE id = ?').run(
+              body.notify_account ? 1 : 0,
+              body.notify_verify ? 1 : 0,
+              body.notify_security ? 1 : 0,
+              currentUser.id
+            );
+            flash(sess, 'success', 'Notification preferences saved.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('delete_account' in body) {
+            if (body.confirm_username === currentUser.username) {
+              const gids = allUserServers.map((s) => s.guildid).filter(Boolean).map(String);
+              for (const g of gids) {
+                db.prepare('DELETE FROM members WHERE server = ?').run(g);
+                db.prepare('DELETE FROM blacklist WHERE server = ?').run(g);
+              }
+              db.prepare('DELETE FROM servers WHERE owner = ?').run(currentUser.username);
+              db.prepare('DELETE FROM bots WHERE owner = ?').run(currentUser.username);
+              db.prepare('DELETE FROM api_keys WHERE owner = ?').run(currentUser.username);
+              db.prepare('DELETE FROM users WHERE id = ?').run(currentUser.id);
+              destroySession(sid, res);
+              return redirect(res, appPath(cfg, '/'));
+            }
+            flash(sess, 'error', 'Confirmation username did not match.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('method_2factor' in body) {
+            const secret = createSecret(16);
+            db.prepare('UPDATE users SET googleAuthCode = ? WHERE id = ?').run(secret, currentUser.id);
+            showEnableQr = { secret, qr: getQrCodeUrl(currentUser.username, secret, cfg.appName), uri: getOtpAuthUri(currentUser.username, secret, cfg.appName) };
+          } else if ('method_2factor_disable' in body) {
+            showDisable2fa = true;
+          } else if ('submit_code' in body) {
+            const fresh = db.prepare('SELECT googleAuthCode FROM users WHERE id = ?').get(currentUser.id);
+            if (verifyTotpCode(fresh?.googleAuthCode, body.scan_code, 2)) {
+              db.prepare('UPDATE users SET twofactor = 1 WHERE id = ?').run(currentUser.id);
+              flash(sess, 'success', 'Two-factor authentication enabled!');
+            } else flash(sess, 'error', 'Incorrect 2FA code.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          } else if ('submit_code_disable' in body) {
+            const fresh = db.prepare('SELECT googleAuthCode FROM users WHERE id = ?').get(currentUser.id);
+            if (verifyTotpCode(fresh?.googleAuthCode, body.scan_code, 2)) {
+              db.prepare('UPDATE users SET twofactor = 0 WHERE id = ?').run(currentUser.id);
+              flash(sess, 'success', 'Two-factor authentication disabled.');
+            } else flash(sess, 'error', 'Incorrect 2FA code.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+        }
+
+        const freshUser = getAuthenticatedUser(sess);
+        const apiKeys = db.prepare('SELECT id, name, key_prefix, last_used_at, created_at FROM api_keys WHERE owner = ? ORDER BY id DESC').all(freshUser.username);
+        const emailStatus = getPublicEmailStatus(cfg);
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, freshUser, allUserServers, null, flashes, 'Settings', 'settings', renderSettingsView(cfg, sess, freshUser, { apiKeys, showEnableQr, showDisable2fa, newRawKey, emailStatus })));
+      }
+
+      // 9. Developers (/dashboard/developers)
+      if (pathname === '/dashboard/developers' || pathname === '/dashboard/developers/') {
+        let newRawKey = sess.newRawKey || null;
+        sess.newRawKey = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('create_api_key' in body) {
+            const label = sanitize(body.key_name) || 'API Key';
+            const rawKey = 'rc_live_' + crypto.randomBytes(24).toString('hex');
+            const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+            db.prepare('INSERT INTO api_keys (owner, name, key_prefix, key_hash) VALUES (?, ?, ?, ?)').run(currentUser.username, label, rawKey.slice(0, 14), keyHash);
+            sess.newRawKey = rawKey;
+          } else if ('revoke_key' in body) {
+            db.prepare('DELETE FROM api_keys WHERE id = ? AND owner = ?').run(Number(body.revoke_key), currentUser.username);
+            flash(sess, 'success', 'API key revoked.');
+          }
+          saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/developers'));
+        }
+
+        const apiKeys = db.prepare('SELECT id, name, key_prefix, last_used_at, created_at FROM api_keys WHERE owner = ? ORDER BY id DESC').all(currentUser.username);
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Developers', 'developers', renderDevelopersView(cfg, sess, { apiKeys, newRawKey })));
+      }
+
+      // 10. Admin Panel (/admin/)
+      if (pathname === '/admin/' || pathname === '/admin') {
+        if (!currentUser.admin) {
+          return sendHtml(res, renderMessagePage(cfg, 'Access Denied', 'Admin privileges required.', true, '/dashboard'), 403);
+        }
+
+        let editingUser = null;
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/admin/'));
+          }
+          if ('banserver' in body) {
+            const guild = String(body.server || '').trim();
+            const reason = sanitize(body.reason) || 'Policy violation';
+            if (/^\d+$/.test(guild)) {
+              db.prepare('UPDATE servers SET banned = ? WHERE guildid = ?').run(reason, guild);
+              db.prepare('INSERT INTO banned (server, reason) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET reason = excluded.reason').run(guild, reason);
+              flash(sess, 'success', `Server ${guild} banned.`);
+            }
+          } else if ('unbanserver' in body) {
+            const guild = String(body.unbanserver || '').trim();
+            db.prepare('UPDATE servers SET banned = NULL WHERE guildid = ?').run(guild);
+            db.prepare('DELETE FROM banned WHERE server = ?').run(guild);
+            flash(sess, 'success', `Server ${guild} unbanned.`);
+          } else if ('banacc' in body && body.acc !== currentUser.username) {
+            db.prepare('UPDATE users SET banned = ? WHERE username = ?').run(sanitize(body.reason) || 'Banned', sanitize(body.acc));
+            flash(sess, 'success', `User ${body.acc} banned.`);
+          } else if ('unbanacc' in body) {
+            db.prepare('UPDATE users SET banned = NULL WHERE username = ?').run(sanitize(body.unbanacc));
+            flash(sess, 'success', `User ${body.unbanacc} unbanned.`);
+          } else if ('editacc' in body) {
+            editingUser = db.prepare('SELECT * FROM users WHERE username = ?').get(sanitize(body.editacc));
+          } else if ('saveacc' in body) {
+            const target = sanitize(body.saveacc);
+            db.prepare('UPDATE users SET email = ?, role = ?, twofactor = ?, admin = ? WHERE username = ?').run(
+              String(body.email || '').trim(),
+              sanitize(body.role) || 'member',
+              body.totp === '1' ? 1 : 0,
+              body.is_admin === '1' ? 1 : 0,
+              target
+            );
+            flash(sess, 'success', `Updated ${target}.`);
+          }
+          if (!editingUser) {
+            saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/admin/'));
+          }
+        }
+
+        const q = String(urlObj.searchParams.get('q') || '').trim();
+        const users = q
+          ? db.prepare('SELECT * FROM users WHERE username LIKE ? OR email LIKE ? ORDER BY id DESC LIMIT 100').all(`%${q}%`, `%${q}%`)
+          : db.prepare('SELECT * FROM users ORDER BY id DESC LIMIT 50').all();
+        const servers = db.prepare('SELECT * FROM servers ORDER BY id DESC LIMIT 50').all();
+        const flashes = takeFlashes(sess);
+        saveSession(sid, sess);
+
+        const bodyHtml = `<div class="rc-card">
+          <div class="rc-card-head">
+            <h2 class="rc-card-title">Users Management</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <form method="get" style="display:flex;gap:8px;">
+                <input class="rc-input" style="width:220px;" type="search" name="q" value="${esc(q)}" placeholder="Search username or email...">
+                <button type="submit" class="rc-btn rc-btn-primary rc-btn-sm">Search</button>
+              </form>
+              <button type="button" class="rc-btn rc-btn-danger-outline rc-btn-sm" data-modal-open="rcBanServerModal"><i class="fas fa-ban"></i> Ban Guild ID</button>
+            </div>
+          </div>
+          <div class="rc-table-wrap"><table class="rc-table">
+            <thead><tr><th>Username</th><th>Email</th><th>Role</th><th>Admin</th><th>Status</th><th>2FA</th><th style="text-align:right;">Manage</th></tr></thead>
+            <tbody>${users.map((r) => `<tr><td><strong>${esc(r.username)}</strong></td><td>${esc(r.email)}</td><td><span class="rc-badge rc-badge-blue">${esc(r.role)}</span></td>
+              <td>${r.admin ? '<span class="rc-badge rc-badge-success">Yes</span>' : '<span class="rc-badge rc-badge-neutral">No</span>'}</td>
+              <td>${r.banned !== null ? '<span class="rc-badge rc-badge-danger">Banned</span>' : '<span class="rc-badge rc-badge-success">Active</span>'}</td>
+              <td>${r.twofactor ? 'On' : 'Off'}</td>
+              <td style="text-align:right;"><div class="rc-dropdown"><button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" data-dropdown-toggle>Manage</button>
+                <div class="rc-dropdown-menu">
+                  <button type="button" class="rc-dropdown-item" onclick='openBanUserModal(${JSON.stringify(r.username)})' style="color:#f87171;">Ban User</button>
+                  <form method="post">${csrfField(sess)}<button type="submit" name="unbanacc" value="${esc(r.username)}" class="rc-dropdown-item">Unban User</button><button type="submit" name="editacc" value="${esc(r.username)}" class="rc-dropdown-item">Edit User</button></form>
+                </div></div></td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+        <div class="rc-card"><h2 class="rc-card-title" style="margin-bottom:12px;">All Servers</h2><div class="rc-table-wrap"><table class="rc-table">
+          <thead><tr><th>Owner</th><th>Slug</th><th>Guild ID</th><th>Status</th><th style="text-align:right;">Action</th></tr></thead>
+          <tbody>${servers.map((s) => `<tr><td>${esc(s.owner)}</td><td>${esc(s.name)}</td><td class="rc-mono">${esc(s.guildid || '—')}</td>
+            <td>${s.banned ? `<span class="rc-badge rc-badge-danger">${esc(s.banned)}</span>` : '<span class="rc-badge rc-badge-success">Active</span>'}</td>
+            <td style="text-align:right;">${s.guildid && s.banned ? `<form method="post" style="display:inline;">${csrfField(sess)}<button type="submit" name="unbanserver" value="${esc(s.guildid)}" class="rc-btn rc-btn-emerald rc-btn-sm">Unban</button></form>` : s.guildid ? `<button type="button" class="rc-btn rc-btn-danger-outline rc-btn-sm" onclick='openBanServerModal(${JSON.stringify(s.guildid)})'>Ban</button>` : ''}</td></tr>`).join('')}</tbody>
+        </table></div></div>
+        <div id="rcBanUserModal" class="rc-modal-backdrop"><div class="rc-modal"><div class="rc-modal-head"><h3>Ban User</h3><button type="button" class="rc-modal-close" data-modal-close>&times;</button></div>
+          <form method="post">${csrfField(sess)}<input type="hidden" id="rcBanUsername" name="acc"><div class="rc-form-group"><label class="rc-label">Reason</label><input class="rc-input" name="reason" required></div><button type="submit" name="banacc" value="1" class="rc-btn rc-btn-danger">Ban Account</button></form>
+        </div></div>
+        <div id="rcBanServerModal" class="rc-modal-backdrop"><div class="rc-modal"><div class="rc-modal-head"><h3>Ban Guild ID</h3><button type="button" class="rc-modal-close" data-modal-close>&times;</button></div>
+          <form method="post">${csrfField(sess)}<div class="rc-form-group"><label class="rc-label">Guild ID</label><input class="rc-input" id="rcBanGuildInput" name="server" pattern="[0-9]{17,20}" required></div><div class="rc-form-group"><label class="rc-label">Reason</label><input class="rc-input" name="reason" value="Terms violation" required></div><button type="submit" name="banserver" value="1" class="rc-btn rc-btn-danger">Ban Server</button></form>
+        </div></div>
+        ${editingUser ? `<div id="rcEditUserModal" class="rc-modal-backdrop open"><div class="rc-modal"><div class="rc-modal-head"><h3>Edit ${esc(editingUser.username)}</h3><a href="${esc(appPath(cfg, '/admin/'))}" class="rc-modal-close">&times;</a></div>
+          <form method="post">${csrfField(sess)}
+            <div class="rc-form-group"><label class="rc-label">Email</label><input class="rc-input" name="email" value="${esc(editingUser.email)}" required></div>
+            <div class="rc-form-group"><label class="rc-label">Role</label><select class="rc-select" name="role"><option value="member" ${editingUser.role === 'member' ? 'selected' : ''}>member</option><option value="admin" ${editingUser.role === 'admin' ? 'selected' : ''}>admin</option></select></div>
+            <div class="rc-form-group"><label class="rc-label">Admin</label><select class="rc-select" name="is_admin"><option value="0" ${!editingUser.admin ? 'selected' : ''}>No</option><option value="1" ${editingUser.admin ? 'selected' : ''}>Yes</option></select></div>
+            <div class="rc-form-group"><label class="rc-label">2FA</label><select class="rc-select" name="totp"><option value="0" ${!editingUser.twofactor ? 'selected' : ''}>Off</option><option value="1" ${editingUser.twofactor ? 'selected' : ''}>On</option></select></div>
+            <button type="submit" name="saveacc" value="${esc(editingUser.username)}" class="rc-btn rc-btn-primary">Save</button>
+          </form></div></div>` : ''}
+        <script>function openBanUserModal(u){document.getElementById('rcBanUsername').value=u;RevCord.openModal('rcBanUserModal');}function openBanServerModal(g){document.getElementById('rcBanGuildInput').value=g||'';RevCord.openModal('rcBanServerModal');}</script>`;
+
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Admin Panel', 'admin', bodyHtml));
+      }
+
+      return sendHtml(res, renderMessagePage(cfg, '404 Not Found', 'The requested page does not exist.', true, '/dashboard'), 404);
+    } catch (err) {
+      logError('WebServer', 'server.request', err?.message || String(err));
+      console.error(err);
+      sendHtml(res, renderMessagePage(cfg, 'Server Error', 'An internal error occurred.', true, '/dashboard'), 500);
+    }
+  });
+
+  server.listen(cfgInit.port, cfgInit.host, () => {
+    console.log(`[${cfgInit.appName} Web] Listening on http://${cfgInit.host}:${cfgInit.port}${cfgInit.basePath}/`);
+  });
+
+  return server;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+  getDb();
+  startWebServer();
+}

@@ -1,0 +1,552 @@
+import { addAuditLog } from './db.mjs';
+import { logError, sendWebhook } from './security.mjs';
+
+const DISCORD_API = 'https://discord.com/api/v10';
+
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function parseRetryAfterMs(response) {
+  const raw = response.headers.get('retry-after');
+  const sec = Number.parseFloat(raw || '');
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(Math.max(Math.ceil(sec * 1000) + 150, 250), 60000);
+  }
+  return 2000;
+}
+
+export function resolveServerBotConfig(db, cfg, serverRow) {
+  if (serverRow?.bot_id) {
+    const bot = db.prepare('SELECT * FROM bots WHERE id = ?').get(serverRow.bot_id);
+    if (bot && bot.bot_token) {
+      return {
+        source: 'db',
+        botId: bot.id,
+        name: bot.name,
+        clientId: bot.client_id,
+        clientSecret: bot.client_secret,
+        botToken: bot.bot_token,
+        status: bot.status,
+        lastError: bot.last_error,
+      };
+    }
+  }
+  if (serverRow?.owner) {
+    const firstValidBot = db
+      .prepare("SELECT * FROM bots WHERE owner = ? AND status = 'valid' ORDER BY id ASC LIMIT 1")
+      .get(serverRow.owner);
+    if (firstValidBot && firstValidBot.bot_token) {
+      return {
+        source: 'db',
+        botId: firstValidBot.id,
+        name: firstValidBot.name,
+        clientId: firstValidBot.client_id,
+        clientSecret: firstValidBot.client_secret,
+        botToken: firstValidBot.bot_token,
+        status: firstValidBot.status,
+        lastError: firstValidBot.last_error,
+      };
+    }
+  }
+  return {
+    source: 'env',
+    botId: null,
+    name: `${cfg.appName} Default (.env)`,
+    clientId: cfg.clientId,
+    clientSecret: cfg.clientSecret,
+    botToken: cfg.botToken,
+    status: cfg.botToken ? 'unknown' : 'missing',
+    lastError: cfg.botToken ? null : 'DISCORD_BOT_TOKEN not configured in .env or Bots page.',
+  };
+}
+
+export async function validateBotCredentials(botToken, clientId = '') {
+  if (!botToken) {
+    return { valid: false, status: 'missing', error: 'Bot token is empty.' };
+  }
+  try {
+    const res = await fetch(`${DISCORD_API}/users/@me`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.id) {
+      return {
+        valid: false,
+        status: 'invalid',
+        httpStatus: res.status,
+        error: body?.message || `Discord API rejected token (HTTP ${res.status}). Bot token may be invalid or banned.`,
+      };
+    }
+
+    let resolvedAppId = String(body.id);
+    let appName = body.username;
+    try {
+      const appRes = await fetch(`${DISCORD_API}/oauth2/applications/@me`, {
+        headers: { Authorization: `Bot ${botToken}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (appRes.ok) {
+        const appData = await appRes.json().catch(() => null);
+        if (appData?.id) resolvedAppId = String(appData.id);
+        if (appData?.name) appName = appData.name;
+      }
+    } catch {
+      // Fallback to botUser.id
+    }
+
+    if (clientId && resolvedAppId !== String(clientId).trim()) {
+      return {
+        valid: false,
+        status: 'mismatch',
+        clientId: resolvedAppId,
+        botUser: body,
+        error: `Bot token belongs to application ID ${resolvedAppId}, which does not match Client ID ${clientId}.`,
+      };
+    }
+    const avatarUrl = body.avatar
+      ? `https://cdn.discordapp.com/avatars/${body.id}/${body.avatar}.png?size=128`
+      : null;
+    return {
+      valid: true,
+      status: 'valid',
+      clientId: resolvedAppId,
+      appName,
+      botUser: body,
+      username: body.discriminator && body.discriminator !== '0' ? `${body.username}#${body.discriminator}` : body.username,
+      avatarUrl,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      status: 'error',
+      error: `Network error reaching Discord API: ${err?.message || err}`,
+    };
+  }
+}
+
+export async function fetchBotGuilds(botToken) {
+  if (!botToken) return { ok: false, guilds: [], error: 'Bot token is missing.' };
+  try {
+    const res = await fetch(`${DISCORD_API}/users/@me/guilds?limit=200`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(body)) {
+      return { ok: false, guilds: [], error: body?.message || `Discord API error HTTP ${res.status}` };
+    }
+    return {
+      ok: true,
+      guilds: body.map((g) => ({
+        id: String(g.id),
+        name: g.name,
+        owner: Boolean(g.owner),
+        iconUrl: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=128` : null,
+      })),
+      error: null,
+    };
+  } catch (err) {
+    return { ok: false, guilds: [], error: err?.message || 'Network error fetching guilds' };
+  }
+}
+
+export async function leaveBotGuild(botToken, guildId) {
+  if (!botToken || !guildId) return { ok: false, error: 'Missing bot token or guild ID.' };
+  try {
+    const res = await fetch(`${DISCORD_API}/users/@me/guilds/${guildId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 204 || res.ok) return { ok: true };
+    const body = await res.json().catch(() => null);
+    return { ok: false, error: body?.message || `HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Network error leaving guild' };
+  }
+}
+
+export async function fetchGuildRoles(botToken, guildId) {
+  if (!botToken || !guildId) return { ok: false, roles: [], error: 'Missing bot token or guild ID.' };
+  try {
+    const res = await fetch(`${DISCORD_API}/guilds/${guildId}/roles`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(body)) {
+      return { ok: false, roles: [], error: body?.message || `HTTP ${res.status}` };
+    }
+    const roles = body
+      .filter((r) => r.name !== '@everyone' && !r.managed)
+      .sort((a, b) => b.position - a.position)
+      .map((r) => ({ id: String(r.id), name: r.name, color: r.color }));
+    return { ok: true, roles, error: null };
+  } catch (err) {
+    return { ok: false, roles: [], error: err?.message || 'Network error fetching roles' };
+  }
+}
+
+export async function checkBotInGuild(botToken, guildId) {
+  if (!botToken || !guildId) {
+    return { inGuild: false, error: 'Missing bot token or guild ID.', roles: [] };
+  }
+  try {
+    const res = await fetch(`${DISCORD_API}/guilds/${guildId}`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.id) {
+      return {
+        inGuild: false,
+        httpStatus: res.status,
+        error: body?.message || `Bot cannot access guild ${guildId} (HTTP ${res.status}). Invite the bot to this server first.`,
+        roles: [],
+      };
+    }
+    const iconUrl = body.icon
+      ? `https://cdn.discordapp.com/icons/${body.id}/${body.icon}.png?size=128`
+      : null;
+    const roles = Array.isArray(body.roles)
+      ? body.roles
+          .filter((r) => r.name !== '@everyone' && !r.managed)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, color: r.color }))
+      : [];
+    return {
+      inGuild: true,
+      guildName: body.name,
+      iconUrl,
+      roles,
+      error: null,
+    };
+  } catch (err) {
+    return { inGuild: false, error: err?.message || 'Network error', roles: [] };
+  }
+}
+
+export async function isMemberInGuild(botToken, guildId, userId) {
+  try {
+    const res = await fetch(`${DISCORD_API}/guilds/${guildId}/members/${userId}`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchGuildChannels(botToken, guildId) {
+  if (!botToken || !guildId || !/^\d{17,20}$/.test(String(guildId))) {
+    return { ok: false, channels: [], error: 'Missing bot token or valid Guild ID.' };
+  }
+  try {
+    const res = await fetch(`${DISCORD_API}/guilds/${guildId}/channels`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(body)) {
+      return { ok: false, channels: [], error: body?.message || `Discord HTTP ${res.status}` };
+    }
+    const channels = body
+      .filter((c) => c.type === 0 || c.type === 5)
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+      .map((c) => ({ id: c.id, name: c.name, type: c.type }));
+    return { ok: true, channels, error: null };
+  } catch (err) {
+    return { ok: false, channels: [], error: err?.message || 'Network error' };
+  }
+}
+
+export async function sendChannelMessage(botToken, channelId, payload) {
+  if (!botToken || !channelId || !/^\d{17,20}$/.test(String(channelId))) {
+    return { ok: false, error: 'Invalid bot token or Discord channel ID.' };
+  }
+  try {
+    const res = await fetch(`${DISCORD_API}/channels/${channelId}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { ok: false, error: body?.message || `Discord HTTP ${res.status}` };
+    }
+    return { ok: true, messageId: body?.id || null };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function createChannelWebhook(botToken, channelId, name = 'RevCord Logs') {
+  if (!botToken || !channelId || !/^\d{17,20}$/.test(String(channelId))) {
+    return { ok: false, error: 'Invalid bot token or Discord channel ID.' };
+  }
+  try {
+    const res = await fetch(`${DISCORD_API}/channels/${channelId}/webhooks`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: String(name || 'RevCord Logs').slice(0, 80) }),
+      signal: AbortSignal.timeout(12000),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.url) {
+      return { ok: false, error: body?.message || `Discord HTTP ${res.status} (Ensure bot has Manage Webhooks)` };
+    }
+    return { ok: true, url: body.url };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function addUserToGuild(cfg, botToken, member, serverOrTarget) {
+  const guildId = serverOrTarget.guildid;
+  const isRemoveMode = serverOrTarget.verify_action === 'remove';
+  const targetRoleIds = Array.isArray(serverOrTarget.roleIds)
+    ? serverOrTarget.roleIds.filter((r) => /^\d{17,20}$/.test(String(r))).map(String)
+    : serverOrTarget.roleid && /^\d{17,20}$/.test(String(serverOrTarget.roleid))
+      ? [String(serverOrTarget.roleid)]
+      : [];
+  const assignRoleIds = isRemoveMode ? [] : targetRoleIds;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const body = assignRoleIds.length > 0
+      ? { access_token: member.access_token, roles: assignRoleIds }
+      : { access_token: member.access_token };
+
+    const res = await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        'Content-Type': 'application/json',
+        'X-RateLimit-Precision': 'millisecond',
+        'User-Agent': `${cfg.appName}/2.0`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (res.status === 204 || res.status === 201 || res.status === 200) {
+      if (isRemoveMode && targetRoleIds.length > 0) {
+        for (const rid of targetRoleIds) {
+          await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}/roles/${rid}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bot ${botToken}` },
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {});
+        }
+      } else if (res.status === 204 && assignRoleIds.length > 0) {
+        for (const rid of assignRoleIds) {
+          await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}/roles/${rid}`, {
+            method: 'PUT',
+            headers: { Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' },
+            body: '{}',
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {});
+        }
+      }
+      return { ok: true, status: res.status };
+    }
+    if (res.status === 429) {
+      await sleep(parseRetryAfterMs(res));
+      continue;
+    }
+    const errBody = await res.json().catch(() => null);
+    return { ok: false, status: res.status, error: errBody?.message || `HTTP ${res.status}` };
+  }
+  return { ok: false, status: 429, error: 'Rate limited' };
+}
+
+export async function refreshUserToken(cfg, db, botCfg, member) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const params = new URLSearchParams({
+      client_id: botCfg.clientId,
+      client_secret: botCfg.clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: member.refresh_token,
+      redirect_uri: cfg.redirectUri,
+    });
+
+    const res = await fetch(`${DISCORD_API}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (res.status === 429) {
+      await sleep(parseRetryAfterMs(res));
+      continue;
+    }
+    if (!res.ok) return { ok: false, status: res.status };
+
+    const data = await res.json().catch(() => null);
+    if (!data?.access_token || !data?.refresh_token) return { ok: false, status: 400 };
+
+    db.prepare('UPDATE members SET access_token = ?, refresh_token = ?, authorized = 1 WHERE id = ?').run(
+      data.access_token,
+      data.refresh_token,
+      member.id
+    );
+    member.access_token = data.access_token;
+    member.refresh_token = data.refresh_token;
+    return { ok: true, status: 200 };
+  }
+  return { ok: false, status: 429 };
+}
+
+export async function pullServerMembers(cfg, db, serverRow, options = {}) {
+  const opts = typeof options === 'string' ? { targetUserId: options } : (options || {});
+  const targetUserId = opts.targetUserId || null;
+  const targetGuildId = opts.targetGuildId && /^\d{17,20}$/.test(String(opts.targetGuildId))
+    ? String(opts.targetGuildId)
+    : String(serverRow?.guildid || '');
+  const roleIds = Array.isArray(opts.roleIds)
+    ? opts.roleIds
+    : (targetGuildId === String(serverRow?.guildid || '') && serverRow?.roleid ? [String(serverRow.roleid)] : []);
+  const limit = opts.limit && Number(opts.limit) > 0 ? Math.floor(Number(opts.limit)) : null;
+  const delayMs = opts.delaySeconds !== undefined && Number(opts.delaySeconds) > 0
+    ? Math.min(Math.floor(Number(opts.delaySeconds) * 1000), 60000)
+    : 75;
+  const preventDuplicates = Boolean(opts.preventDuplicates);
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : null;
+
+  if (!serverRow?.guildid || !targetGuildId) {
+    return { ok: false, error: 'Source or destination Discord Guild ID is missing.', restored: 0, total: 0, skipped: 0, deauthorized: 0 };
+  }
+  const botCfg = resolveServerBotConfig(db, cfg, serverRow);
+  if (!botCfg.botToken || !botCfg.clientId || !botCfg.clientSecret) {
+    return {
+      ok: false,
+      error: 'Missing Discord Bot Token, Client ID, or Client Secret. Configure them in Bots or .env.',
+      restored: 0,
+      total: 0,
+      skipped: 0,
+      deauthorized: 0,
+    };
+  }
+
+  let members = targetUserId
+    ? db.prepare('SELECT * FROM members WHERE server = ? AND userid = ?').all(String(serverRow.guildid), String(targetUserId))
+    : db.prepare('SELECT * FROM members WHERE server = ? AND authorized = 1 ORDER BY id ASC').all(String(serverRow.guildid));
+
+  if (limit && members.length > limit) {
+    members = members.slice(0, limit);
+  }
+
+  if (members.length === 0) {
+    return { ok: false, error: 'No pullable verified members found for this server.', restored: 0, total: 0, skipped: 0, deauthorized: 0 };
+  }
+
+  let restored = 0;
+  let skipped = 0;
+  let deauthorized = 0;
+  let processed = 0;
+  let lastError = null;
+  const targetObj = { guildid: targetGuildId, roleIds };
+
+  try {
+    for (const member of members) {
+      if (shouldAbort && shouldAbort()) break;
+
+      if (preventDuplicates) {
+        const exists = await isMemberInGuild(botCfg.botToken, targetGuildId, member.userid);
+        if (exists) {
+          skipped++;
+          processed++;
+          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          continue;
+        }
+      }
+
+      let joinRes = await addUserToGuild(cfg, botCfg.botToken, member, targetObj);
+      if (!joinRes.ok) {
+        const refRes = await refreshUserToken(cfg, db, botCfg, member);
+        if (refRes.status === 400 || refRes.status === 401) {
+          db.prepare('UPDATE members SET authorized = 0 WHERE id = ?').run(member.id);
+          deauthorized++;
+          processed++;
+          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          continue;
+        }
+        if (!refRes.ok) {
+          lastError = `Token refresh HTTP ${refRes.status}`;
+          processed++;
+          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          continue;
+        }
+        joinRes = await addUserToGuild(cfg, botCfg.botToken, member, targetObj);
+        if (!joinRes.ok) {
+          lastError = joinRes.error;
+          processed++;
+          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          continue;
+        }
+      }
+      restored++;
+      processed++;
+      if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+      await sleep(delayMs);
+    }
+
+    addAuditLog(
+      serverRow.owner,
+      'pull',
+      `Pulled ${restored}/${members.length} members from ${serverRow.name} into guild ${targetGuildId} (${skipped} skipped, ${deauthorized} deauth)`,
+      { serverId: serverRow.id, guildid: targetGuildId, countValue: restored }
+    );
+
+    if (serverRow.webhook) {
+      const em = cfg.emojis || {};
+      const srvEmoji = serverRow.custom_emoji || em.shield || '🛡️';
+      await sendWebhook(serverRow.webhook, '', `${cfg.appName} Pull Logs`, [{
+        title: `${em.bolt || '⚡'} Cross-Server Member Pull Completed`,
+        color: 0x06b6d4,
+        timestamp: new Date().toISOString(),
+        fields: [
+          { name: `${srvEmoji} Source Server`, value: `${serverRow.name} (\`${serverRow.guildid}\`)`, inline: true },
+          { name: `${em.globe || '🌐'} Destination Guild`, value: `\`${targetGuildId}\``, inline: true },
+          { name: `${em.users || '👥'} Restored`, value: `**${restored}** / ${members.length}`, inline: true },
+          { name: `${em.sparkle || '✨'} Skipped`, value: `${skipped}`, inline: true },
+          { name: `${em.lock || '🔒'} Deauthorized`, value: `${deauthorized}`, inline: true },
+        ],
+      }]);
+    }
+
+    if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: true });
+    return { ok: true, restored, total: members.length, skipped, deauthorized, lastError };
+  } catch (err) {
+    logError('PullMembers', 'discord-api.pullServerMembers', err?.message || String(err));
+    return { ok: false, error: err?.message || 'Unexpected pull failure', restored, total: members.length, skipped, deauthorized };
+  }
+}
+
+export async function lookupIpCountry(ip) {
+  if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0' || ip.startsWith('192.168.') || ip.startsWith('10.')) {
+    return 'Local';
+  }
+  try {
+    const res = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=country`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    const data = await res.json().catch(() => null);
+    if (data?.country) return String(data.country).slice(0, 64);
+  } catch {
+    // Ignore geo lookup failure
+  }
+  return 'Unknown';
+}

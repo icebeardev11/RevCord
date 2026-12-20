@@ -1,0 +1,7 @@
+.git/
+node_modules/
+data/
+.env
+*.log
+bot source/
+website source/vendor/

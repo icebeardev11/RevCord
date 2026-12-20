@@ -1,0 +1,9 @@
+.env
+node_modules/
+data/
+website source/vendor/
+bot source/RestoreCord/bin/
+bot source/RestoreCord/obj/
+bot source/.vs/
+*.user
+*.log
