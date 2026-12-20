@@ -423,8 +423,21 @@ async function createPostgresAdapter(pgUrl) {
   pg.types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
   pg.types.setTypeParser(1700, (v) => (v === null ? null : Number(v)));
 
+function normalizePgConnectionString(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const mode = (u.searchParams.get('sslmode') || '').toLowerCase();
+    if (mode === 'require' || mode === 'prefer' || mode === 'verify-ca') {
+      u.searchParams.set('sslmode', 'verify-full');
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
   const pool = new pg.Pool({
-    connectionString: pgUrl,
+    connectionString: normalizePgConnectionString(pgUrl),
     max: 5
   });
   attachDatabasePool(pool);

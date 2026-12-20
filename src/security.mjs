@@ -56,6 +56,10 @@ export function getClientIp(req, useCloudflare = false) {
     const cf = String(req.headers['cf-connecting-ip'] || '').trim();
     if (isValidIp(cf)) return cf;
   }
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (isValidIp(xff)) return xff;
+  const xReal = String(req.headers['x-real-ip'] || '').trim();
+  if (isValidIp(xReal)) return xReal;
   const remote = String(req.socket?.remoteAddress || '0.0.0.0').replace(/^::ffff:/, '');
   return isValidIp(remote) ? remote : '0.0.0.0';
 }
