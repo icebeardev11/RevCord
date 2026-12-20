@@ -586,6 +586,8 @@ function render_dashboard_start(string $title, string $activeKey, array $user): 
       <a class="rc-nav-link <?= $activeKey === 'server-settings' ? 'active' : '' ?>" href="<?= e(app_path('/dashboard/server/settings/')) ?>"><i class="fas fa-sliders-h"></i> Settings</a>
       <a class="rc-nav-link <?= $activeKey === 'server-members' ? 'active' : '' ?>" href="<?= e(app_path('/dashboard/server/members/')) ?>"><i class="fas fa-users"></i> Members</a>
       <a class="rc-nav-link <?= $activeKey === 'server-blacklist' ? 'active' : '' ?>" href="<?= e(app_path('/dashboard/server/blacklist/')) ?>"><i class="fas fa-user-slash"></i> Blacklist</a>
+      <a class="rc-nav-link <?= $activeKey === 'marketplace' ? 'active' : '' ?>" href="<?= e(app_path('/dashboard/market/')) ?>"><i class="fas fa-store"></i> Marketplace</a>
+ 
 
       <div class="rc-nav-section">Account</div>
       <a class="rc-nav-link <?= $activeKey === 'account-settings' ? 'active' : '' ?>" href="<?= e(app_path('/dashboard/account/settings/')) ?>"><i class="fas fa-user-cog"></i> Account &amp; 2FA</a>
