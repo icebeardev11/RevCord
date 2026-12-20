@@ -872,3 +872,45 @@ window.RevCord = (function () {
     initMintChart();
   }
 })();
+
+
+/* Obsidian Scroll Reveal (safe progressive enhancement) */
+(function () {
+  function initObsidianMotion() {
+    var nodes = document.querySelectorAll('.rc-ob-reveal');
+    if (!nodes.length) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      nodes.forEach(function (n) { n.classList.add('is-visible'); });
+      return;
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      nodes.forEach(function (n) { n.classList.add('is-visible'); });
+      return;
+    }
+
+    document.documentElement.classList.add('rc-js-anim');
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-visible');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.08, rootMargin: '0px 0px -32px 0px' });
+
+    nodes.forEach(function (n) {
+      var rect = n.getBoundingClientRect();
+      if (rect.top < window.innerHeight * 0.96) {
+        n.classList.add('is-visible');
+      } else {
+        io.observe(n);
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initObsidianMotion);
+  } else {
+    initObsidianMotion();
+  }
+})();

@@ -3815,3 +3815,228 @@ code, .rc-mono {
   .rc-lx-btn-mint,
   .rc-lx-cta-link { transition: none; }
 }
+
+
+/* =====================================================================
+   MOTION, AMBIENT ANIMATIONS & RESTORED SECTIONS OBSIDIAN POLISH
+   ===================================================================== */
+
+/* Ambient Hero Animations (GPU-accelerated transform/opacity only) */
+@keyframes lxFloatLeft {
+  0%, 100% { transform: translateY(-52%) perspective(1200px) rotateY(10deg) rotateX(2deg) rotate(-1.5deg); }
+  50% { transform: translateY(calc(-52% - 12px)) perspective(1200px) rotateY(8.5deg) rotateX(1.2deg) rotate(-1deg); }
+}
+@keyframes lxFloatC1 {
+  0%, 100% { transform: perspective(1000px) rotateY(-12deg) rotate(-3deg) scale(0.92) translateY(0); }
+  50% { transform: perspective(1000px) rotateY(-10deg) rotate(-2.2deg) scale(0.92) translateY(-10px); }
+}
+@keyframes lxFloatC2 {
+  0%, 100% { transform: perspective(1000px) rotateY(-8deg) rotate(-1deg) scale(0.96) translateY(0); }
+  50% { transform: perspective(1000px) rotateY(-6.5deg) rotate(-0.4deg) scale(0.96) translateY(9px); }
+}
+@keyframes lxFloatC3 {
+  0%, 100% { transform: perspective(1000px) rotateY(-5deg) translateY(0); }
+  50% { transform: perspective(1000px) rotateY(-3.5deg) translateY(-13px); }
+}
+@keyframes lxBeamPulse {
+  0%, 100% { opacity: 0.72; transform: scaleX(1); }
+  50% { opacity: 1; transform: scaleX(1.18); }
+}
+@keyframes lxWaveDrift {
+  0% { stroke-dashoffset: 0; opacity: 0.65; }
+  50% { opacity: 1; }
+  100% { stroke-dashoffset: -160; opacity: 0.65; }
+}
+@keyframes lxBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
+@keyframes lxEnterUp {
+  0% { opacity: 0; transform: translateY(20px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes lxShimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.rc-lx-dash-mock {
+  animation: lxFloatLeft 7.5s ease-in-out infinite;
+  will-change: transform;
+}
+.rc-lx-pcard-1 {
+  animation: lxFloatC1 8.2s ease-in-out infinite;
+  will-change: transform;
+}
+.rc-lx-pcard-2 {
+  animation: lxFloatC2 7.1s ease-in-out infinite;
+  will-change: transform;
+}
+.rc-lx-pcard-3 {
+  animation: lxFloatC3 6.4s ease-in-out infinite;
+  will-change: transform;
+}
+.rc-lx-beam {
+  animation: lxBeamPulse 5.8s ease-in-out infinite;
+}
+.rc-lx-wave-path {
+  stroke-dasharray: 240 40;
+  animation: lxWaveDrift 9s linear infinite;
+}
+.rc-lx-wave-path.w2 { animation-duration: 12s; animation-direction: reverse; }
+.rc-lx-wave-path.w3 { animation-duration: 15s; }
+.rc-lx-cursor {
+  animation: lxBlink 1.3s ease-in-out infinite;
+}
+.rc-lx-enter {
+  animation: lxEnterUp 0.72s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--d, 0s);
+}
+.rc-lx-nav-pill {
+  animation: lxEnterUp 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Shimmer Progress Bar */
+.rc-shimmer-bar {
+  background: linear-gradient(90deg, #86efac 0%, #5eead4 40%, #ffffff 50%, #5eead4 60%, #86efac 100%) !important;
+  background-size: 200% 100%;
+  animation: lxShimmer 2.6s linear infinite;
+}
+
+/* Safe Progressive Scroll Reveal */
+.rc-ob-reveal {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1), transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.rc-js-anim .rc-ob-reveal:not(.is-visible) {
+  opacity: 0;
+  transform: translateY(24px);
+}
+.rc-ob-reveal[data-delay="1"] { transition-delay: 0.06s; }
+.rc-ob-reveal[data-delay="2"] { transition-delay: 0.12s; }
+.rc-ob-reveal[data-delay="3"] { transition-delay: 0.18s; }
+.rc-ob-reveal[data-delay="4"] { transition-delay: 0.24s; }
+
+/* Restored Sections — Obsidian & Mint Color Override */
+.rc-ob-section {
+  background: #020303;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  position: relative;
+}
+.rc-ob-section .rc-section-head h2,
+.rc-ob-section .rc-split-title {
+  font-family: 'Outfit', 'Inter', sans-serif;
+  letter-spacing: -0.035em;
+  color: #f8faf9;
+}
+.rc-ob-section .rc-bento-card,
+.rc-ob-section .rc-tool-card,
+.rc-ob-section .rc-mock-card-sm,
+.rc-ob-section .rc-workflow-stage,
+.rc-ob-section .rc-sec-stage,
+.rc-ob-section .rc-faq-item,
+.rc-ob-section .rc-final-cta {
+  background: #080a09;
+  border: 1px solid #181f1b;
+  border-radius: 16px;
+  transition: border-color 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease;
+}
+.rc-ob-section .rc-bento-card:hover,
+.rc-ob-section .rc-tool-card:hover,
+.rc-ob-section .rc-mock-card-sm:hover {
+  border-color: rgba(134, 239, 172, 0.32);
+  transform: translateY(-3px);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 30px rgba(134, 239, 172, 0.05);
+}
+.rc-ob-section .rc-bento-ico,
+.rc-ob-section .rc-eyebrow {
+  color: #86efac;
+  background: rgba(134, 239, 172, 0.10);
+  border-color: rgba(134, 239, 172, 0.22);
+}
+.rc-ob-section .rc-step-item {
+  background: #080a09;
+  border: 1px solid #181f1b;
+  border-radius: 12px;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.rc-ob-section .rc-step-item.active {
+  background: linear-gradient(90deg, rgba(134, 239, 172, 0.12) 0%, #080a09 100%);
+  border-color: rgba(134, 239, 172, 0.35);
+}
+.rc-ob-section .rc-step-bar {
+  background: linear-gradient(90deg, #86efac, #5eead4);
+}
+.rc-ob-section .rc-sec-tab {
+  border-radius: 999px;
+  border: 1px solid #1b221e;
+  background: #080a09;
+  transition: all 0.18s ease;
+}
+.rc-ob-section .rc-sec-tab.active {
+  background: #86efac;
+  color: #03150d;
+  border-color: #86efac;
+  font-weight: 600;
+}
+.rc-ob-section .rc-mock-btn {
+  background: #86efac;
+  color: #03150d;
+  border-radius: 9px;
+  font-weight: 600;
+}
+.rc-ob-section .rc-mock-toggle.on {
+  background: #86efac;
+}
+.rc-ob-section .rc-mock-toggle.on span {
+  background: #03150d;
+}
+.rc-ob-section .rc-mock-pass.ok,
+.rc-ob-section .rc-mock-status-ok {
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.3);
+}
+.rc-ob-section .rc-mock-dembed.ok {
+  border-left-color: #86efac;
+}
+.rc-ob-section .rc-mock-dembed.info {
+  border-left-color: #5eead4;
+}
+.rc-ob-section .rc-team-dot {
+  background: rgba(134, 239, 172, 0.14);
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.32);
+}
+.rc-ob-section .rc-final-cta {
+  background:
+    radial-gradient(circle at 80% 20%, rgba(134, 239, 172, 0.12), transparent 55%),
+    #080a09;
+  border-color: rgba(134, 239, 172, 0.18);
+}
+.rc-hate-body .rc-land-footer {
+  background: #000000;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.rc-hate-body .rc-land-footer a:hover {
+  color: #86efac;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-lx-dash-mock,
+  .rc-lx-pcard-1,
+  .rc-lx-pcard-2,
+  .rc-lx-pcard-3,
+  .rc-lx-beam,
+  .rc-lx-wave-path,
+  .rc-lx-cursor,
+  .rc-lx-enter,
+  .rc-lx-nav-pill,
+  .rc-shimmer-bar {
+    animation: none !important;
+  }
+  .rc-js-anim .rc-ob-reveal:not(.is-visible) {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
