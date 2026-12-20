@@ -1,4 +1,4 @@
-import { esc, csrfField } from './security.mjs';
+import { esc, csrfField, isAdminUser } from './security.mjs';
 import { appPath, appUrl } from './views.mjs';
 
 /* Smooth SVG Cubic Spline Area Chart */
@@ -808,7 +808,7 @@ export function renderSettingsView(cfg, sess, user, { apiKeys, showEnableQr, sho
   </div>
 
   ${
-    user.admin
+    isAdminUser(user)
       ? `<div class="rc-card">
           <div class="rc-card-head">
             <div>
@@ -879,7 +879,7 @@ export function renderSettingsView(cfg, sess, user, { apiKeys, showEnableQr, sho
     </div>
 
     ${
-      user.admin
+      isAdminUser(user)
         ? `<div class="rc-info-box" style="margin-bottom:16px;">
             <i class="fas fa-info-circle"></i>
             <div>

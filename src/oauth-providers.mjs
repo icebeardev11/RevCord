@@ -389,7 +389,7 @@ export async function findOrCreateOAuthUser(
     created = true;
   }
 
-  if (user?.banned !== null) {
+  if (user?.banned != null && String(user.banned).trim() !== '') {
     return { ok: false, error: `Account banned: ${user.banned}` };
   }
 

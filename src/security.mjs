@@ -10,6 +10,11 @@ export function esc(val) {
     .replace(/'/g, '&#39;');
 }
 
+export function isAdminUser(user) {
+  if (!user) return false;
+  return user.admin === true || Number(user.admin) === 1;
+}
+
 export function sanitize(val) {
   if (val === null || val === undefined) return null;
   const cleaned = String(val).replace(/<[^>]*>/g, '').trim();

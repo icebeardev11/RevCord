@@ -1,4 +1,4 @@
-import { esc, csrfField, isValidHttpUrl } from './security.mjs';
+import { esc, csrfField, isValidHttpUrl, isAdminUser } from './security.mjs';
 import { renderLandingPageView } from './landing-views.mjs';
 
 export function appPath(cfg, rel = '/') {
@@ -392,7 +392,7 @@ ${pageHead(cfg, 'Verify in ' + serverTitle, refreshMeta)}
 }
 
 export function renderAppShell(cfg, user, servers, activeServer, flashes, title, activeKey, bodyHtml) {
-  const isAdmin = Boolean(user.admin);
+  const isAdmin = isAdminUser(user);
   const theme = Number(user.darkmode) === 0 ? 'dark' : 'light';
   const activeServers = (servers || []).filter((s) => !s.deleted_at);
   const isMembersArea = activeKey.startsWith('members');

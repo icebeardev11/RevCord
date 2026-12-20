@@ -8,6 +8,7 @@ import { getConfig, getRootDir } from './env.mjs';
 import { getDb, addAuditLog } from './db.mjs';
 import { createSecret, verifyTotpCode, getQrCodeUrl, getOtpAuthUri } from './totp.mjs';
 import {
+  isAdminUser,
   esc,
   sanitize,
   hashPassword,
@@ -2740,7 +2741,7 @@ export async function handleWebRequest(req, res) {
         const logs = eventFilter
           ? await db.all('SELECT * FROM audit_logs WHERE owner = ? AND event_type = ? ORDER BY id DESC LIMIT 100', currentUser.username, eventFilter)
           : await db.all('SELECT * FROM audit_logs WHERE owner = ? ORDER BY id DESC LIMIT 100', currentUser.username);
-        const errors = currentUser.admin ? await db.all('SELECT * FROM errors ORDER BY "ID" DESC LIMIT 30') : [];
+        const errors = isAdminUser(currentUser) ? await db.all('SELECT * FROM errors ORDER BY "ID" DESC LIMIT 30') : [];
         const flashes = takeFlashes(sess);
         await saveSession(sid, sess);
         return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Logs', 'logs', renderLogsView(cfg, { logs, errors, eventFilter })));
@@ -2932,7 +2933,7 @@ export async function handleWebRequest(req, res) {
           }
 
           if ('save_email_settings' in body) {
-            if (!currentUser.admin) {
+            if (!isAdminUser(currentUser)) {
               flash(sess, 'error', 'Admin privileges required to configure server email transport.');
             } else {
               await saveEmailSettings(body);
@@ -2942,7 +2943,7 @@ export async function handleWebRequest(req, res) {
             return redirect(res, appPath(cfg, '/dashboard/settings'));
           }
           if ('save_oauth_settings' in body) {
-            if (!currentUser.admin) {
+            if (!isAdminUser(currentUser)) {
               flash(sess, 'error', 'Admin privileges required to configure login providers.');
             } else {
               await saveAuthProvidersSettings(body);
@@ -3152,7 +3153,7 @@ export async function handleWebRequest(req, res) {
 
       // 10. Admin Panel (/admin/)
       if (pathname === '/admin/' || pathname === '/admin') {
-        if (!currentUser.admin) {
+        if (!isAdminUser(currentUser)) {
           return sendHtml(res, renderMessagePage(cfg, 'Access Denied', 'Admin privileges required.', true, '/dashboard'), 403);
         }
 
