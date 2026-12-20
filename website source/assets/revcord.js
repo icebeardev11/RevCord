@@ -763,3 +763,112 @@ window.RevCord = (function () {
     cancelPullPoll: cancelPullPoll
   };
 })();
+
+
+/* Chart.js Smooth Mint Area Chart for Obsidian Dashboard */
+(function () {
+  function initMintChart() {
+    var wrap = document.querySelector('[data-rc-chart-wrap]');
+    if (!wrap) return;
+    var canvas = document.getElementById('rcDashChart');
+    var fallback = wrap.querySelector('.rc-chart-fallback');
+    if (!canvas || typeof window.Chart === 'undefined') {
+      if (canvas) canvas.style.display = 'none';
+      return;
+    }
+
+    var rawSeries = [];
+    try {
+      rawSeries = JSON.parse(wrap.getAttribute('data-chart-series') || '[]');
+    } catch (e) {
+      rawSeries = [];
+    }
+    if (!rawSeries.length) {
+      canvas.style.display = 'none';
+      return;
+    }
+
+    if (fallback) fallback.style.display = 'none';
+    canvas.style.display = 'block';
+
+    var isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    var mintStroke = isLight ? '#10b981' : '#86efac';
+    var tickColor = isLight ? '#64748b' : '#5e6862';
+
+    var ctx = canvas.getContext('2d');
+    var grad = ctx.createLinearGradient(0, 0, 0, 240);
+    grad.addColorStop(0, isLight ? 'rgba(16, 185, 129, 0.28)' : 'rgba(134, 239, 172, 0.32)');
+    grad.addColorStop(1, isLight ? 'rgba(16, 185, 129, 0.00)' : 'rgba(134, 239, 172, 0.00)');
+
+    new window.Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: rawSeries.map(function (p) { return p.label; }),
+        datasets: [{
+          label: 'Members',
+          data: rawSeries.map(function (p) { return Number(p.count || 0); }),
+          borderColor: mintStroke,
+          backgroundColor: grad,
+          borderWidth: 2,
+          fill: true,
+          tension: 0.42,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: mintStroke,
+          pointHoverBorderColor: isLight ? '#ffffff' : '#030404',
+          pointHoverBorderWidth: 2
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: isLight ? '#ffffff' : '#0c100e',
+            titleColor: isLight ? '#0f172a' : '#f5f7f6',
+            bodyColor: mintStroke,
+            borderColor: isLight ? 'rgba(15,23,42,0.12)' : '#222b26',
+            borderWidth: 1,
+            padding: 10,
+            cornerRadius: 9,
+            displayColors: false
+          }
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            border: { display: false },
+            ticks: {
+              color: tickColor,
+              font: { size: 11, family: 'Inter, sans-serif' },
+              maxRotation: 0,
+              autoSkipPadding: 22
+            }
+          },
+          y: {
+            beginAtZero: true,
+            grid: {
+              color: isLight ? 'rgba(15,23,42,0.05)' : 'rgba(255,255,255,0.03)',
+              drawTicks: false
+            },
+            border: { display: false },
+            ticks: {
+              color: tickColor,
+              font: { size: 11, family: 'Inter, sans-serif' },
+              precision: 0,
+              padding: 8
+            }
+          }
+        }
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initMintChart);
+  } else {
+    initMintChart();
+  }
+})();

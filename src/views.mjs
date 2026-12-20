@@ -16,10 +16,14 @@ export function pageHead(cfg, title, extraHead = '') {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${esc(title)} &mdash; ${esc(cfg.appName)}</title>
-  <meta name="theme-color" content="#4f46e5">
+  <meta name="theme-color" content="#030404">
   <link rel="icon" type="image/svg+xml" href="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="${esc(appPath(cfg, '/styles/css/all.min.css'))}">
   <link rel="stylesheet" href="${esc(appPath(cfg, '/styles/revcord.css'))}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
   <script src="${esc(appPath(cfg, '/assets/revcord.js'))}" defer></script>
   ${extraHead}
 </head>`;
@@ -392,7 +396,23 @@ export function renderAppShell(cfg, user, servers, activeServer, flashes, title,
   const theme = Number(user.darkmode) === 0 ? 'dark' : 'light';
   const activeServers = (servers || []).filter((s) => !s.deleted_at);
   const isMembersArea = activeKey.startsWith('members');
-  const headerServerLabel = activeServer ? activeServer.name : 'Select server';
+  const firstServer = activeServer || activeServers[0] || null;
+  const userInitial = String(user.username || 'U').charAt(0).toUpperCase();
+  const shortBrand = String(cfg.appName || 'revcord').toLowerCase().replace(/\s+/g, '');
+
+  const titleIconMap = {
+    dashboard: 'fa-th-large',
+    servers: 'fa-server',
+    bots: 'fa-robot',
+    backups: 'fa-database',
+    logs: 'fa-file-alt',
+    blacklist: 'fa-ban',
+    teams: 'fa-users-cog',
+    settings: 'fa-cog',
+    developers: 'fa-code',
+    admin: 'fa-user-shield',
+  };
+  const topIcon = isMembersArea ? 'fa-users' : (titleIconMap[activeKey] || 'fa-th-large');
 
   const flashHtml = (flashes || [])
     .map(
@@ -413,52 +433,31 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
   <aside id="rcSidebar" class="rc-sidebar">
     <button type="button" id="rcSidebarCollapse" class="rc-sidebar-collapse-btn" title="Collapse sidebar"><i class="fas fa-chevron-left"></i></button>
 
-    <div class="rc-sidebar-top">
-      <a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-brand-lockup" title="${esc(cfg.appName)}">
-        <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
-        <span class="rc-hide-collapsed">${esc(cfg.appName)}</span>
+    <div class="rc-sidebar-brand-row">
+      <a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-brand-wordmark" title="${esc(cfg.appName)}">
+        <span>${esc(shortBrand)}</span><span class="rc-brand-dot">.</span>
       </a>
-      <span class="rc-slash-sep rc-hide-collapsed">/</span>
-      <div class="rc-dropdown rc-hide-collapsed" style="flex:1;min-width:0;">
-        <button type="button" class="rc-server-switcher" data-dropdown-toggle>
-          <span>${esc(headerServerLabel)}</span>
-          <i class="fas fa-sort" style="font-size:11px;color:var(--text-muted);"></i>
-        </button>
-        <div class="rc-dropdown-menu" style="left:0;right:auto;width:225px;">
-          <a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard'))}"><i class="fas fa-layer-group"></i> All servers</a>
-          ${activeServers
-            .map(
-              (s) => `<a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard/members/' + s.id))}">
-                <img src="${esc(s.pic && s.pic.startsWith('/') ? appPath(cfg, s.pic) : (s.pic || appPath(cfg, '/assets/default-avatar.svg')))}" style="width:18px;height:18px;border-radius:4px;object-fit:cover;" alt="">
-                <span style="overflow:hidden;text-overflow:ellipsis;">${esc(s.name)}</span>
-              </a>`
-            )
-            .join('')}
-          <div style="border-top:1px solid var(--border-subtle);margin:5px 0;"></div>
-          <a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard/servers'))}" style="color:#818cf8;"><i class="fas fa-plus"></i> Manage servers</a>
-        </div>
-      </div>
-    </div>
-
-    <div class="rc-sidebar-search-wrap rc-hide-collapsed">
-      <button type="button" class="rc-search-trigger" data-modal-open="rcCommandPalette">
-        <span><i class="fas fa-search" style="margin-right:7px;"></i>Search...</span>
-        <span class="rc-kbd">Ctrl+K</span>
+      <button type="button" class="rc-icon-btn rc-hide-collapsed" data-modal-open="rcCommandPalette" title="Quick Search (Ctrl+K)" style="width:28px;height:28px;font-size:12px;">
+        <i class="fas fa-search"></i>
       </button>
     </div>
 
     <nav class="rc-sidebar-nav">
-      <a class="rc-nav-link ${activeKey === 'dashboard' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard'))}"><i class="fas fa-chart-line rc-nav-ico"></i><span class="rc-hide-collapsed">Dashboard</span></a>
+      <div class="rc-nav-group-label rc-hide-collapsed">Overview</div>
+      <a class="rc-nav-link ${activeKey === 'dashboard' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard'))}"><i class="fas fa-th-large rc-nav-ico"></i><span class="rc-hide-collapsed">Dashboard</span></a>
+
+      <div class="rc-nav-group-label rc-hide-collapsed">Manage</div>
+      <a class="rc-nav-link ${activeKey === 'servers' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/servers'))}"><i class="fas fa-server rc-nav-ico"></i><span class="rc-hide-collapsed">Servers</span></a>
 
       <button type="button" class="rc-nav-link ${isMembersArea ? 'active' : ''}" data-accordion-toggle="rcMembersAccordion">
         <i class="fas fa-users rc-nav-ico"></i>
         <span class="rc-hide-collapsed" style="flex:1;">Members</span>
-        <i class="fas fa-chevron-down rc-hide-collapsed" style="font-size:11px;color:var(--text-muted);"></i>
+        <i class="fas fa-chevron-down rc-hide-collapsed" style="font-size:10px;color:var(--text-muted);"></i>
       </button>
-      <div id="rcMembersAccordion" class="rc-nav-sublist rc-hide-collapsed ${isMembersArea || activeServers.length <= 4 ? 'open' : ''}">
+      <div id="rcMembersAccordion" class="rc-nav-sublist rc-hide-collapsed ${isMembersArea || activeServers.length <= 3 ? 'open' : ''}">
         ${
           activeServers.length === 0
-            ? `<a href="${esc(appPath(cfg, '/dashboard/servers'))}" class="rc-nav-subitem" style="color:var(--text-muted);"><i class="fas fa-plus-circle"></i><span>Create a server</span></a>`
+            ? `<a href="${esc(appPath(cfg, '/dashboard/servers/create'))}" class="rc-nav-subitem" style="color:var(--text-muted);"><i class="fas fa-plus"></i><span>Create server</span></a>`
             : activeServers
                 .map(
                   (s) => `<a class="rc-nav-subitem ${activeKey === 'members-' + s.id ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/members/' + s.id))}">
@@ -470,24 +469,41 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
         }
       </div>
 
-      <a class="rc-nav-link ${activeKey === 'servers' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/servers'))}"><i class="fas fa-server rc-nav-ico"></i><span class="rc-hide-collapsed">Servers</span></a>
       <a class="rc-nav-link ${activeKey === 'bots' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/bots'))}"><i class="fas fa-robot rc-nav-ico"></i><span class="rc-hide-collapsed">Bots</span></a>
       <a class="rc-nav-link ${activeKey === 'backups' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/backups'))}"><i class="fas fa-database rc-nav-ico"></i><span class="rc-hide-collapsed">Backups</span></a>
-      <a class="rc-nav-link ${activeKey === 'logs' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/logs'))}"><i class="fas fa-file-alt rc-nav-ico"></i><span class="rc-hide-collapsed">Logs</span></a>
+
+      <div class="rc-nav-group-label rc-hide-collapsed">Security</div>
       <a class="rc-nav-link ${activeKey === 'blacklist' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/blacklist'))}"><i class="fas fa-ban rc-nav-ico"></i><span class="rc-hide-collapsed">Blacklist</span></a>
       <a class="rc-nav-link ${activeKey === 'teams' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/teams'))}"><i class="fas fa-users-cog rc-nav-ico"></i><span class="rc-hide-collapsed">Teams</span></a>
       <a class="rc-nav-link ${activeKey === 'settings' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/settings'))}"><i class="fas fa-cog rc-nav-ico"></i><span class="rc-hide-collapsed">Settings</span></a>
+
+      <div class="rc-nav-group-label rc-hide-collapsed">Resources</div>
+      <a class="rc-nav-link ${activeKey === 'logs' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/logs'))}"><i class="fas fa-chart-bar rc-nav-ico"></i><span class="rc-hide-collapsed">Logs &amp; Activity</span></a>
       <a class="rc-nav-link ${activeKey === 'developers' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/developers'))}"><i class="fas fa-code rc-nav-ico"></i><span class="rc-hide-collapsed">Developers</span></a>
       ${isAdmin ? `<a class="rc-nav-link ${activeKey === 'admin' ? 'active' : ''}" href="${esc(appPath(cfg, '/admin/'))}"><i class="fas fa-user-shield rc-nav-ico"></i><span class="rc-hide-collapsed">Admin Panel</span></a>` : ''}
     </nav>
 
-    <div class="rc-sidebar-footer rc-hide-collapsed">
-      ${cfg.discordSupport ? `<a href="${esc(cfg.discordSupport)}" target="_blank" rel="noopener" class="rc-sidebar-footer-link"><i class="far fa-comment-dots"></i> Support Server</a>` : ''}
-      <a href="${esc(appPath(cfg, '/dashboard/developers'))}" class="rc-sidebar-footer-link"><i class="fas fa-book-open"></i> Documentation</a>
-      <div class="rc-sidebar-meta">
-        <a href="${esc(appPath(cfg, '/terms/'))}">Privacy</a><span>&middot;</span>
-        <a href="${esc(appPath(cfg, '/terms/'))}">Terms</a><span>&middot;</span>
-        <span>${esc(cfg.appName)}</span>
+    <div class="rc-sidebar-bottom rc-hide-collapsed">
+      ${
+        firstServer
+          ? `<a href="${esc(appUrl(cfg, '/v/' + encodeURIComponent(firstServer.name)))}" target="_blank" rel="noopener" class="rc-sidebar-quick-btn">
+              <i class="fas fa-external-link-alt" style="font-size:11px;color:var(--mint);"></i>
+              <span>View Verify Page</span>
+            </a>`
+          : `<a href="${esc(appPath(cfg, '/dashboard/servers/create'))}" class="rc-sidebar-quick-btn">
+              <i class="fas fa-plus" style="font-size:11px;color:var(--mint);"></i>
+              <span>Create First Server</span>
+            </a>`
+      }
+      <div class="rc-sidebar-user-card">
+        <div class="rc-sidebar-user-avatar">${esc(userInitial)}</div>
+        <div class="rc-sidebar-user-info">
+          <div class="rc-sidebar-user-name">${esc(user.username)}</div>
+          <div class="rc-sidebar-user-meta">ID ${esc(user.id || '—')}</div>
+        </div>
+        <a href="${esc(appPath(cfg, '/dashboard/account/logout/'))}" class="rc-sidebar-logout-ico" title="Sign Out">
+          <i class="fas fa-sign-out-alt" style="font-size:12px;"></i>
+        </a>
       </div>
     </div>
   </aside>
@@ -496,26 +512,18 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
     <header class="rc-topbar">
       <div class="rc-topbar-left">
         <button type="button" class="rc-icon-btn rc-mobile-toggle" data-sidebar-toggle aria-label="Menu"><i class="fas fa-bars"></i></button>
-        <h1 class="rc-page-title">${esc(title)}</h1>
+        <h1 class="rc-page-title">
+          <span class="rc-topbar-title-chip"><i class="fas ${topIcon}"></i></span>
+          <span>${esc(title)}</span>
+        </h1>
       </div>
-      <div class="rc-topbar-right">
-        <a href="${esc(appPath(cfg, '/dashboard/developers'))}" class="rc-icon-btn" title="API & Developers"><i class="fas fa-globe"></i></a>
-        <button type="button" class="rc-icon-btn" onclick="RevCord.toggleTheme()" title="Toggle dark/light theme"><i class="fas fa-adjust"></i></button>
+      <div class="rc-topbar-right" style="gap:8px;">
+        <button type="button" class="rc-icon-btn" onclick="RevCord.toggleTheme()" title="Toggle theme"><i class="fas fa-adjust"></i></button>
         <button type="button" class="rc-icon-btn" data-modal-open="rcCommandPalette" title="Quick Commands (Ctrl+K)"><i class="fas fa-terminal"></i></button>
-        <div class="rc-dropdown">
-          <button type="button" class="rc-icon-btn" data-dropdown-toggle title="Account">
-            <i class="far fa-user-circle" style="font-size:18px;"></i>
-          </button>
-          <div class="rc-dropdown-menu">
-            <div style="padding:8px 10px;border-bottom:1px solid var(--border-subtle);margin-bottom:4px;">
-              <div style="font-weight:600;font-size:14px;">${esc(user.username)}</div>
-              <div style="font-size:12px;color:var(--text-muted);word-break:break-all;">${esc(user.email)}</div>
-            </div>
-            <a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard/settings'))}"><i class="fas fa-cog"></i> Settings &amp; Email</a>
-            <a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard/bots'))}"><i class="fas fa-robot"></i> Manage Bots</a>
-            <a class="rc-dropdown-item" href="${esc(appPath(cfg, '/dashboard/account/logout/'))}" style="color:#f87171;"><i class="fas fa-sign-out-alt"></i> Sign Out</a>
-          </div>
-        </div>
+        ${firstServer ? `<a href="${esc(appUrl(cfg, '/v/' + encodeURIComponent(firstServer.name)))}" target="_blank" rel="noopener" class="rc-icon-btn" title="Open Verify Page"><i class="fas fa-external-link-alt" style="font-size:13px;"></i></a>` : ''}
+        <a href="${esc(appPath(cfg, '/dashboard/servers/create'))}" class="rc-btn rc-btn-mint rc-btn-sm" style="margin-left:4px;">
+          <i class="fas fa-plus" style="font-size:11px;"></i> Add Server
+        </a>
       </div>
     </header>
 

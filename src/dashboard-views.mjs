@@ -63,15 +63,15 @@ function buildAnalyticsSvg(series) {
     <svg viewBox="0 0 ${width} ${height}" style="width:100%;height:100%;overflow:visible;">
       <defs>
         <linearGradient id="rcChartGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#5865f2" stop-opacity="0.28"/>
-          <stop offset="100%" stop-color="#5865f2" stop-opacity="0.01"/>
+          <stop offset="0%" stop-color="#86efac" stop-opacity="0.30"/>
+          <stop offset="100%" stop-color="#86efac" stop-opacity="0.00"/>
         </linearGradient>
       </defs>
       ${yTicks.join('')}
       <path d="${areaPath}" fill="url(#rcChartGrad)"/>
-      <path d="${linePath}" class="rc-chart-line" fill="none" stroke="#6366f1" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-      <line class="rc-chart-guide" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(255,255,255,0.22)" stroke-dasharray="3 3" opacity="0"/>
-      <circle class="rc-chart-dot-active" cx="0" cy="0" r="4.5" fill="#818cf8" stroke="#090a0d" stroke-width="2" opacity="0"/>
+      <path d="${linePath}" class="rc-chart-line" fill="none" stroke="#86efac" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+      <line class="rc-chart-guide" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(134,239,172,0.28)" stroke-dasharray="3 3" opacity="0"/>
+      <circle class="rc-chart-dot-active" cx="0" cy="0" r="4.5" fill="#86efac" stroke="#030404" stroke-width="2" opacity="0"/>
       ${xLabels.join('')}
     </svg>
     <div class="rc-chart-tooltip" hidden></div>
@@ -80,124 +80,208 @@ function buildAnalyticsSvg(series) {
 
 export function renderDashboardView(cfg, { servers, selectedServerId, weekStats, counts, rangeDays, chartSeries, totalMembers, deltaMembers, locations, recentPulls = [] }) {
   const activeServers = servers.filter((s) => !s.deleted_at);
-  const filterLabel = selectedServerId
-    ? activeServers.find((s) => String(s.id) === String(selectedServerId))?.name || 'All servers'
-    : 'All servers';
+  const focusServer = selectedServerId
+    ? activeServers.find((s) => String(s.id) === String(selectedServerId)) || activeServers[0] || null
+    : activeServers[0] || null;
+  const filterLabel = selectedServerId && focusServer ? focusServer.name : 'All servers';
 
-  const recoveryMsg =
-    weekStats.recovered > 0
-      ? `${weekStats.recovered} member(s) restored this week across your servers.`
-      : `No recovery activity this week — your stored members are ready whenever needed.`;
-
-  const deltaStr = deltaMembers > 0 ? `+${deltaMembers} in the last ${rangeDays} days` : `no change in the last ${rangeDays} days`;
+  const deltaStr = deltaMembers > 0 ? `+${deltaMembers} in the last ${rangeDays} days` : `Views over the last ${rangeDays} days`;
+  const verifyUrl = focusServer ? appUrl(cfg, `/v/${encodeURIComponent(focusServer.name)}`) : appUrl(cfg, '/dashboard/servers/create');
+  const serverPic = focusServer && focusServer.pic
+    ? (focusServer.pic.startsWith('/') ? appPath(cfg, focusServer.pic) : focusServer.pic)
+    : appPath(cfg, '/assets/default-avatar.svg');
+  const chartPayload = JSON.stringify((chartSeries || []).map((p) => ({ label: p.label, count: Number(p.count || 0) })));
 
   return `
-  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
-    <span style="font-size:14.5px;color:var(--text-secondary);">Showing analytics for ${selectedServerId ? `<strong>${esc(filterLabel)}</strong>` : 'all your servers'}.</span>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-      <div class="rc-dropdown">
-        <button type="button" class="rc-btn rc-btn-ghost" data-dropdown-toggle style="min-width:175px;justify-content:space-between;">
-          <span><i class="fas fa-server" style="color:var(--text-muted);margin-right:8px;"></i>${esc(filterLabel)}</span>
-          <i class="fas fa-chevron-down" style="font-size:11px;color:var(--text-muted);"></i>
-        </button>
-        <div class="rc-dropdown-menu">
-          <a class="rc-dropdown-item" href="${esc(appPath(cfg, `/dashboard?days=${rangeDays}`))}">All servers</a>
-          ${activeServers.map((s) => `<a class="rc-dropdown-item" href="${esc(appPath(cfg, `/dashboard?server=${s.id}&days=${rangeDays}`))}">${esc(s.name)}</a>`).join('')}
+  <!-- Top 4 Stat Cards (matching reference dashboard) -->
+  <div class="rc-ob-stats">
+    <a href="${esc(appPath(cfg, selectedServerId ? `/dashboard/members/${selectedServerId}` : '/dashboard/members'))}" class="rc-ob-stat-card">
+      <div class="rc-ob-stat-head">
+        <span class="rc-ob-stat-label">Members</span>
+        <span class="rc-ob-stat-chip"><i class="far fa-eye"></i></span>
+      </div>
+      <div>
+        <div class="rc-ob-stat-val">${Number(counts.members || 0).toLocaleString()}</div>
+        <div class="rc-ob-stat-sub">${deltaMembers > 0 ? `+${deltaMembers} recent` : `${totalMembers} verified vault`}</div>
+      </div>
+    </a>
+
+    <a href="${esc(appPath(cfg, '/dashboard/servers'))}" class="rc-ob-stat-card">
+      <div class="rc-ob-stat-head">
+        <span class="rc-ob-stat-label">Servers</span>
+        <span class="rc-ob-stat-chip"><i class="fas fa-server"></i></span>
+      </div>
+      <div>
+        <div class="rc-ob-stat-val">
+          <span>${Number(counts.servers || 0).toLocaleString()}</span>
+          ${focusServer?.guildid ? `<button type="button" class="rc-ob-copy-btn" title="Copy Guild ID" onclick='event.preventDefault();event.stopPropagation();RevCord.copyText(${JSON.stringify(focusServer.guildid)})'><i class="far fa-copy" style="font-size:13px;"></i></button>` : ''}
         </div>
+        <div class="rc-ob-stat-sub">${esc(filterLabel)}</div>
       </div>
-      <a href="${esc(appPath(cfg, '/dashboard/servers/create'))}" class="rc-btn rc-btn-primary"><i class="fas fa-plus"></i> Create Server</a>
-    </div>
-  </div>
-
-  <!-- This Week -->
-  <div class="rc-card">
-    <h2 class="rc-card-title">This Week</h2>
-    <p class="rc-card-sub">${esc(recoveryMsg)}</p>
-    <div class="rc-week-grid">
-      <div>
-        <div class="rc-week-label"><i class="fas fa-users"></i> Members recovered</div>
-        <div class="rc-week-val">${weekStats.recovered}</div>
-      </div>
-      <div>
-        <div class="rc-week-label"><i class="fas fa-database"></i> Backups completed</div>
-        <div class="rc-week-val">${weekStats.backups}</div>
-      </div>
-      <div>
-        <div class="rc-week-label"><i class="fas fa-shield-alt"></i> Threats blocked</div>
-        <div class="rc-week-val">${weekStats.threatsWeek}</div>
-        <div class="rc-week-note">${weekStats.threatsTotal} blocked to date</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 3 Square Stat Cards -->
-  <div class="rc-stat-row">
-    <a href="${esc(appPath(cfg, '/dashboard/bots'))}" class="rc-metric-card" style="color:inherit;">
-      <div class="rc-metric-top"><span>Bots</span><span class="rc-metric-ico"><i class="fas fa-robot"></i></span></div>
-      <div class="rc-metric-num">${counts.bots}</div>
     </a>
-    <a href="${esc(appPath(cfg, '/dashboard/servers'))}" class="rc-metric-card" style="color:inherit;">
-      <div class="rc-metric-top"><span>Servers</span><span class="rc-metric-ico"><i class="fas fa-server"></i></span></div>
-      <div class="rc-metric-num">${counts.servers}</div>
+
+    <a href="${esc(appPath(cfg, '/dashboard/bots'))}" class="rc-ob-stat-card">
+      <div class="rc-ob-stat-head">
+        <span class="rc-ob-stat-label">Bots</span>
+        <span class="rc-ob-stat-chip"><i class="fas fa-robot"></i></span>
+      </div>
+      <div>
+        <div class="rc-ob-stat-val">${Number(counts.bots || 0).toLocaleString()}</div>
+        <div class="rc-ob-stat-sub">${weekStats.backups} backups this week</div>
+      </div>
     </a>
-    <a href="${esc(appPath(cfg, selectedServerId ? `/dashboard/members/${selectedServerId}` : '/dashboard/members'))}" class="rc-metric-card" style="color:inherit;">
-      <div class="rc-metric-top"><span>Members</span><span class="rc-metric-ico"><i class="far fa-user"></i></span></div>
-      <div class="rc-metric-num">${counts.members}</div>
-      <div class="rc-metric-foot">Click to view member list</div>
+
+    <a href="${esc(appPath(cfg, '/dashboard/blacklist'))}" class="rc-ob-stat-card">
+      <div class="rc-ob-stat-head">
+        <span class="rc-ob-stat-label">Threats Blocked</span>
+        <span class="rc-ob-stat-chip"><i class="fas fa-shield-alt"></i></span>
+      </div>
+      <div>
+        <div class="rc-ob-stat-val">${Number(weekStats.threatsWeek || 0).toLocaleString()}</div>
+        <div class="rc-ob-stat-sub">${Number(weekStats.threatsTotal || 0).toLocaleString()} blocked total</div>
+      </div>
     </a>
   </div>
 
-  <!-- Member Analytics -->
-  <div class="rc-card">
-    <h2 class="rc-card-title">Member Analytics</h2>
-    <p class="rc-card-sub" style="margin-bottom:18px;">Track stored member growth and top locations.</p>
-    <div class="rc-analytics-grid">
-      <div>
-        <div class="rc-chart-toolbar">
-          <span style="font-size:14px;color:var(--text-secondary);">${totalMembers} stored members &bull; ${esc(deltaStr)}</span>
-          <div class="rc-range-pills">
+  <!-- Middle Grid: Smooth Mint Area Chart + Active Server/Profile Card -->
+  <div class="rc-ob-mid-grid">
+    <section class="rc-ob-panel">
+      <div class="rc-ob-panel-head">
+        <div>
+          <h2 class="rc-ob-panel-title">Member Activity</h2>
+          <p class="rc-ob-panel-sub">${esc(deltaStr)}</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${activeServers.length > 1 ? `
+          <div class="rc-dropdown">
+            <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" data-dropdown-toggle>
+              <span>${esc(filterLabel)}</span>
+              <i class="fas fa-chevron-down" style="font-size:9px;color:var(--text-muted);"></i>
+            </button>
+            <div class="rc-dropdown-menu">
+              <a class="rc-dropdown-item" href="${esc(appPath(cfg, `/dashboard?days=${rangeDays}`))}">All servers</a>
+              ${activeServers.map((s) => `<a class="rc-dropdown-item" href="${esc(appPath(cfg, `/dashboard?server=${s.id}&days=${rangeDays}`))}">${esc(s.name)}</a>`).join('')}
+            </div>
+          </div>` : ''}
+          <div class="rc-ob-range">
             ${[7, 30, 90]
               .map(
-                (d) => `<a href="${esc(appPath(cfg, `/dashboard?${selectedServerId ? `server=${selectedServerId}&` : ''}days=${d}`))}" class="rc-range-pill ${rangeDays === d ? 'active' : ''}">${d}D</a>`
+                (d) => `<a href="${esc(appPath(cfg, `/dashboard?${selectedServerId ? `server=${selectedServerId}&` : ''}days=${d}`))}" class="${rangeDays === d ? 'active' : ''}">${d}d</a>`
               )
               .join('')}
           </div>
         </div>
-        <div class="rc-chart-box">${buildAnalyticsSvg(chartSeries)}</div>
+      </div>
+      <div class="rc-ob-chart-wrap" data-rc-chart-wrap data-chart-series='${esc(chartPayload)}'>
+        <canvas id="rcDashChart"></canvas>
+        <div class="rc-chart-fallback">${buildAnalyticsSvg(chartSeries)}</div>
+      </div>
+    </section>
+
+    <aside class="rc-ob-panel">
+      <div style="margin-bottom:14px;">
+        <h2 class="rc-ob-panel-title">Your Server</h2>
+        <p class="rc-ob-panel-sub">Share your checkpoint link</p>
       </div>
 
-      <div>
-        <div style="font-weight:600;font-size:14.5px;margin-bottom:12px;">Top Member Locations</div>
+      <div class="rc-ob-profile-row">
+        <img src="${esc(serverPic)}" alt="" class="rc-ob-profile-avatar" onerror="this.src='${esc(appPath(cfg, '/assets/default-avatar.svg'))}'">
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:14.5px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(focusServer ? focusServer.name : 'No server yet')}</div>
+          <div style="font-size:12px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(focusServer?.guildid ? `Guild ${focusServer.guildid}` : 'Ready to configure')}</div>
+        </div>
+      </div>
+
+      <div class="rc-ob-copy-box">
+        <span class="rc-ob-copy-url">${esc(verifyUrl)}</span>
+        <button type="button" class="rc-ob-copy-btn" title="Copy URL" onclick='RevCord.copyText(${JSON.stringify(verifyUrl)})'>
+          <i class="far fa-copy"></i>
+        </button>
+      </div>
+
+      <div class="rc-ob-profile-actions">
         ${
-          locations.length === 0
-            ? '<div style="color:var(--text-muted);font-size:13.5px;padding:12px 0;">No verified member location data yet.</div>'
-            : locations
-                .map(
-                  (loc) => `<div class="rc-loc-row">
-                    <span>${esc(loc.country)}</span>
-                    <div class="rc-loc-nums"><span>${loc.count}</span><span class="rc-loc-pct">${loc.pct}%</span></div>
-                  </div>`
-                )
-                .join('')
+          focusServer
+            ? `<a href="${esc(verifyUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-mint">
+                <i class="fas fa-external-link-alt" style="font-size:11px;"></i> View Checkpoint
+              </a>
+              <a href="${esc(appPath(cfg, `/dashboard/servers/${focusServer.id}/settings`))}" class="rc-btn rc-btn-ghost">Edit</a>`
+            : `<a href="${esc(appPath(cfg, '/dashboard/servers/create'))}" class="rc-btn rc-btn-mint">
+                <i class="fas fa-plus" style="font-size:11px;"></i> Create Server
+              </a>`
         }
       </div>
-    </div>
+
+      <div class="rc-ob-mini-stats">
+        <div class="rc-ob-mini-stat">
+          <div class="rc-ob-mini-val">${Number(counts.members || 0)}</div>
+          <div class="rc-ob-mini-lbl">Members</div>
+        </div>
+        <div class="rc-ob-mini-stat">
+          <div class="rc-ob-mini-val">${Number(weekStats.recovered || 0)}</div>
+          <div class="rc-ob-mini-lbl">Recovered</div>
+        </div>
+        <div class="rc-ob-mini-stat">
+          <div class="rc-ob-mini-val">${Number(weekStats.backups || 0)}</div>
+          <div class="rc-ob-mini-lbl">Backups</div>
+        </div>
+      </div>
+    </aside>
   </div>
 
-  <!-- Recent Member Pulls -->
-  <div class="rc-card">
-    <div class="rc-card-head">
-      <div><h2 class="rc-card-title">Recent Member Pulls</h2><p class="rc-card-sub">Latest automated and manual migration jobs across your servers.</p></div>
-      <a href="${esc(appPath(cfg, '/dashboard/logs?event=pull'))}" class="rc-btn rc-btn-ghost rc-btn-sm">View Pull Logs</a>
-    </div>
-    ${
-      recentPulls.length === 0
-        ? '<div style="color:var(--text-muted);font-size:13.5px;padding:10px 0;">No member pull jobs recorded yet. Run Pull Members inside any server when ready.</div>'
-        : `<div class="rc-table-wrap"><table class="rc-table">
-            <thead><tr><th>Summary</th><th>Guild ID</th><th>Restored</th><th>Time</th></tr></thead>
-            <tbody>${recentPulls.map((p) => `<tr><td>${esc(p.summary)}</td><td class="rc-mono">${esc(p.guildid || '—')}</td><td><span class="rc-badge rc-badge-blue">${Number(p.count_value || 0)}</span></td><td style="color:var(--text-secondary);">${esc(p.created_at)}</td></tr>`).join('')}</tbody>
-          </table></div>`
-    }
+  <!-- Bottom 2-Column Grid: Recent Pulls & Members by Country -->
+  <div class="rc-ob-bottom-grid">
+    <section class="rc-ob-panel">
+      <div class="rc-ob-panel-head" style="margin-bottom:8px;">
+        <div>
+          <h2 class="rc-ob-panel-title">Recent Pulls</h2>
+          <p class="rc-ob-panel-sub">Latest migrations in the last ${rangeDays} days</p>
+        </div>
+        <a href="${esc(appPath(cfg, '/dashboard/logs?event=pull'))}" class="rc-btn rc-btn-ghost rc-btn-sm">Logs</a>
+      </div>
+      ${
+        recentPulls.length === 0
+          ? `<div class="rc-ob-empty">
+              <i class="fas fa-mouse-pointer"></i>
+              <span>No member pulls recorded yet</span>
+            </div>`
+          : `<div class="rc-table-wrap"><table class="rc-table">
+              <thead><tr><th>Summary</th><th>Restored</th><th>Time</th></tr></thead>
+              <tbody>${recentPulls.slice(0, 5).map((p) => `<tr><td>${esc(p.summary)}</td><td><span class="rc-badge rc-badge-blue">${Number(p.count_value || 0)}</span></td><td style="color:var(--text-muted);font-size:12px;">${esc(p.created_at)}</td></tr>`).join('')}</tbody>
+            </table></div>`
+      }
+    </section>
+
+    <section class="rc-ob-panel">
+      <div class="rc-ob-panel-head" style="margin-bottom:8px;">
+        <div>
+          <h2 class="rc-ob-panel-title">Members by Country</h2>
+          <p class="rc-ob-panel-sub">Top locations in the last ${rangeDays} days</p>
+        </div>
+      </div>
+      ${
+        locations.length === 0
+          ? `<div class="rc-ob-empty">
+              <i class="fas fa-globe"></i>
+              <span>No location data yet</span>
+            </div>`
+          : `<div style="padding-top:4px;">
+              ${locations
+                .slice(0, 6)
+                .map(
+                  (loc) => `<div class="rc-ob-loc-row">
+                    <span style="color:var(--text-primary);font-weight:500;">${esc(loc.country)}</span>
+                    <div style="display:flex;align-items:center;gap:12px;">
+                      <div class="rc-ob-loc-bar"><div class="rc-ob-loc-fill" style="width:${Math.min(100, Number(loc.pct || 0))}%"></div></div>
+                      <span style="min-width:26px;text-align:right;font-weight:600;color:var(--text-primary);">${loc.count}</span>
+                      <span style="min-width:34px;text-align:right;color:var(--text-muted);font-size:12px;">${loc.pct}%</span>
+                    </div>
+                  </div>`
+                )
+                .join('')}
+            </div>`
+      }
+    </section>
   </div>`;
 }
 
