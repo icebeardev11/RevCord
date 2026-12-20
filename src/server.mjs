@@ -1357,6 +1357,7 @@ export async function handleWebRequest(req, res) {
           : (pieces[2] ? sanitize(decodeURIComponent(pieces[2])) : null);
 
         let status = null;
+        let joinErrorMsg = null;
         let serverTitle = srvName || 'Invalid Verification Link';
         let serverPic = '/assets/default-avatar.svg';
         let bannedReason = null;
@@ -1597,7 +1598,8 @@ export async function handleWebRequest(req, res) {
                   status = 'added';
                 } else {
                   status = 'joinfailed';
-                  await logError('VerifyJoin', 'server.verify', `HTTP ${joinRes.status}: ${joinRes.error}`);
+                  joinErrorMsg = `HTTP ${joinRes.status}: ${joinRes.error}`;
+                  await logError('VerifyJoin', 'server.verify', joinErrorMsg);
                 }
               }
             }
@@ -1683,6 +1685,7 @@ export async function handleWebRequest(req, res) {
             hasClientId: Boolean(botCfg.clientId),
             passwordRequired: isPasswordLocked,
             passwordError: passwordErrMsg,
+            joinError: joinErrorMsg,
           })
         );
       }

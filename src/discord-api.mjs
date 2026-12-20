@@ -372,7 +372,57 @@ export async function addUserToGuild(cfg, botToken, member, serverOrTarget) {
       continue;
     }
     const errBody = await res.json().catch(() => null);
-    return { ok: false, status: res.status, error: errBody?.message || `HTTP ${res.status}` };
+    const errCode = errBody?.code ? `[${errBody.code}] ` : '';
+    const errMsg = `${errCode}${errBody?.message || `HTTP ${res.status}`}`;
+
+    // If Discord rejected because of role hierarchy or permissions while adding/updating roles,
+    // retry without `roles` or check if the user is already inside the guild so verification still succeeds.
+    if ((res.status === 403 || res.status === 400) && assignRoleIds.length > 0) {
+      const retryRes = await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bot ${botToken}`,
+          'Content-Type': 'application/json',
+          'X-RateLimit-Precision': 'millisecond',
+          'User-Agent': `${cfg.appName}/2.0`,
+        },
+        body: JSON.stringify({ access_token: member.access_token }),
+        signal: AbortSignal.timeout(15000),
+      }).catch(() => null);
+
+      if (retryRes && (retryRes.status === 204 || retryRes.status === 201 || retryRes.status === 200)) {
+        for (const rid of assignRoleIds) {
+          await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}/roles/${rid}`, {
+            method: 'PUT',
+            headers: { Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' },
+            body: '{}',
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {});
+        }
+        return { ok: true, status: retryRes.status, warning: `Joined, but role assignment returned: ${errMsg}` };
+      }
+    }
+
+    // Check if the user is ALREADY in the guild (e.g. Discord returned 403 on PUT due to OAuth/role quirk)
+    if (res.status === 403 || res.status === 400) {
+      const checkRes = await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}`, {
+        headers: { Authorization: `Bot ${botToken}` },
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => null);
+      if (checkRes && checkRes.ok) {
+        for (const rid of assignRoleIds) {
+          await fetch(`${DISCORD_API}/guilds/${guildId}/members/${member.userid}/roles/${rid}`, {
+            method: 'PUT',
+            headers: { Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' },
+            body: '{}',
+            signal: AbortSignal.timeout(10000),
+          }).catch(() => {});
+        }
+        return { ok: true, status: 200, alreadyInGuild: true };
+      }
+    }
+
+    return { ok: false, status: res.status, error: errMsg };
   }
   return { ok: false, status: 429, error: 'Rate limited' };
 }

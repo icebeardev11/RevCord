@@ -299,6 +299,7 @@ export function renderVerifyPage(
     hasClientId,
     passwordRequired = false,
     passwordError = null,
+    joinError = null,
   }
 ) {
   const alerts = {
@@ -309,7 +310,7 @@ export function renderVerifyPage(
     notconfigured: ['rc-alert-info', 'fa-info-circle', 'The server owner has not configured the Guild ID yet.'],
     nobot: ['rc-alert-error', 'fa-exclamation-triangle', 'Bot token is not configured for this server yet.'],
     authfailed: ['rc-alert-error', 'fa-exclamation-triangle', 'Discord authentication failed. Please retry.'],
-    joinfailed: ['rc-alert-error', 'fa-exclamation-triangle', 'Bot could not verify or add your account. Ensure the bot is in the server with Manage Roles / Invite permissions.'],
+    joinfailed: ['rc-alert-error', 'fa-exclamation-triangle', joinError ? `Verification failed (${joinError}). Check bot role hierarchy & OAuth Client ID/Secret.` : 'Bot could not verify or add your account. Ensure the bot is in the server with Manage Roles / Invite permissions.'],
     blacklisted: ['rc-alert-error', 'fa-ban', 'Your account, IP, or location is blacklisted on this server.'],
     banned: ['rc-alert-error', 'fa-ban', 'This server has been suspended: ' + (bannedReason || 'Policy violation')],
     vpndetect: ['rc-alert-error', 'fa-shield-alt', 'VPN or Proxy detected. Please disable your VPN and try again.'],

@@ -4216,30 +4216,35 @@ code, .rc-mono {
 /* Orbital Animated Avatar */
 .rc-vf-avatar-stage {
   position: relative;
-  width: 122px;
-  height: 122px;
+  width: 124px;
+  height: 124px;
   margin: 4px auto 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .rc-vf-orbit-outer {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 120px;
-  height: 120px;
+  width: 122px;
+  height: 122px;
   border-radius: 999px;
-  border: 1px dashed rgba(134, 239, 172, 0.30);
+  border: 1px dashed rgba(134, 239, 172, 0.32);
+  transform: translate(-50%, -50%);
   animation: vfOrbit 18s linear infinite;
 }
 .rc-vf-orbit-inner {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: 98px;
-  height: 98px;
+  width: 100px;
+  height: 100px;
   border-radius: 999px;
   border: 1.5px solid transparent;
   border-top-color: var(--vf-accent);
-  border-right-color: rgba(94, 234, 212, 0.5);
+  border-right-color: rgba(94, 234, 212, 0.55);
+  transform: translate(-50%, -50%);
   animation: vfOrbitRev 5.5s linear infinite;
 }
 .rc-vf-avatar-glow {
@@ -4253,9 +4258,10 @@ code, .rc-mono {
 .rc-vf-avatar {
   position: relative;
   z-index: 2;
+  display: block;
   width: 82px;
   height: 82px;
-  margin-top: 20px;
+  margin: 0;
   border-radius: 999px;
   object-fit: cover;
   border: 2px solid rgba(255, 255, 255, 0.14);
@@ -4267,7 +4273,7 @@ code, .rc-mono {
   z-index: 2;
   width: 82px;
   height: 82px;
-  margin: 20px auto 0;
+  margin: 0;
   border-radius: 999px;
   background: rgba(134, 239, 172, 0.16);
   border: 2px solid var(--vf-accent);
