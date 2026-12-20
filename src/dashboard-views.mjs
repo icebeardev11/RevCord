@@ -611,13 +611,18 @@ export function renderBotsView(cfg, sess, { bots, envBot }) {
   }`;
 }
 
-export function renderSettingsView(cfg, sess, user, { apiKeys, showEnableQr, showDisable2fa, newRawKey, emailStatus }) {
+export function renderSettingsView(cfg, sess, user, { apiKeys, showEnableQr, showDisable2fa, newRawKey, emailStatus, oauthStatus }) {
   const maskedEmail = (() => {
     const [u, dom] = String(user.email || '').split('@');
     if (!dom) return user.email;
     return u.slice(0, 2) + '••••@' + dom;
   })();
   const es = emailStatus || { configured: false, activeProvider: 'none', preferred: 'auto', smtpHost: '', smtpPort: 587, smtpSecure: false, smtpUser: '', fromEmail: '', fromName: cfg.appName };
+  const os = oauthStatus || {
+    discord: { enabled: false, clientId: '', hasSecret: false, redirectUri: cfg.redirectUri },
+    google: { enabled: false, clientId: '', hasSecret: false, redirectUri: `${cfg.appUrl}/auth/google/callback` },
+    apple: { enabled: false, clientId: '', teamId: '', keyId: '', hasPrivateKey: false, redirectUri: `${cfg.appUrl}/auth/apple/callback` },
+  };
 
   return `
   <p class="rc-card-sub" style="margin:0 0 16px;">Manage your account security, API keys, email delivery, and notification preferences.</p>
@@ -677,6 +682,106 @@ export function renderSettingsView(cfg, sess, user, { apiKeys, showEnableQr, sho
       <button type="button" class="rc-action-row danger" data-modal-open="rcDeleteAccModal">Delete Account</button>
     </div>
   </div>
+
+  <div class="rc-card">
+    <div class="rc-card-head">
+      <div>
+        <h2 class="rc-card-title">Connected Sign-In Methods</h2>
+        <p class="rc-card-sub">Link Google, Apple, Discord, or use your ${esc(cfg.appName)} account credentials interchangeably.</p>
+      </div>
+    </div>
+    <div class="rc-provider-grid">
+      <div class="rc-subcard" style="margin:0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div>
+          <div style="font-weight:600;">${esc(cfg.appName)} Account</div>
+          <div style="font-size:12.5px;color:var(--text-muted);">${esc(maskedEmail)}</div>
+        </div>
+        <span class="rc-badge rc-badge-success">Active</span>
+      </div>
+      ${[
+        { key: 'google', name: 'Google', linked: Boolean(user.google_id), icon: 'fab fa-google', linkHref: appPath(cfg, '/auth/google-login?link=1') },
+        { key: 'apple', name: 'Apple', linked: Boolean(user.apple_id), icon: 'fab fa-apple', linkHref: appPath(cfg, '/auth/apple-login?link=1') },
+        { key: 'discord', name: 'Discord', linked: Boolean(user.discord_id), icon: 'fab fa-discord', linkHref: appPath(cfg, '/auth/discord-login?link=1') },
+      ]
+        .map(
+          (pr) => `<div class="rc-subcard" style="margin:0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <i class="${pr.icon}" style="font-size:16px;color:var(--text-secondary);"></i>
+              <div>
+                <div style="font-weight:600;">${pr.name}</div>
+                <div style="font-size:12px;color:var(--text-muted);">${pr.linked ? 'Connected' : 'Not connected'}</div>
+              </div>
+            </div>
+            ${
+              pr.linked
+                ? `<form method="post" style="margin:0;">${csrfField(sess)}<button type="submit" name="unlink_provider" value="${pr.key}" class="rc-btn rc-btn-ghost rc-btn-sm">Disconnect</button></form>`
+                : `<a href="${esc(pr.linkHref)}" class="rc-btn rc-btn-ghost rc-btn-sm">Connect</a>`
+            }
+          </div>`
+        )
+        .join('')}
+    </div>
+  </div>
+
+  ${
+    user.admin
+      ? `<div class="rc-card">
+          <div class="rc-card-head">
+            <div>
+              <h2 class="rc-card-title">Login Providers (Google, Apple, Discord)</h2>
+              <p class="rc-card-sub">Configure OAuth2 credentials so users can sign in or register using Google, Apple, or Discord (stored securely alongside env vars).</p>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="rc-badge ${os.google.enabled ? 'rc-badge-success' : 'rc-badge-neutral'}">Google: ${os.google.enabled ? 'Ready' : 'Unset'}</span>
+              <span class="rc-badge ${os.apple.enabled ? 'rc-badge-success' : 'rc-badge-neutral'}">Apple: ${os.apple.enabled ? 'Ready' : 'Unset'}</span>
+              <span class="rc-badge ${os.discord.enabled ? 'rc-badge-success' : 'rc-badge-neutral'}">Discord: ${os.discord.enabled ? 'Ready' : 'Unset'}</span>
+            </div>
+          </div>
+          <form method="post">
+            ${csrfField(sess)}
+            <div class="rc-subcard">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                <strong><i class="fab fa-google" style="margin-right:6px;"></i>Google OAuth 2.0</strong>
+                <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick='RevCord.copyText(${JSON.stringify(os.google.redirectUri)})'>Copy Redirect URI</button>
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Authorized redirect URI: <code>${esc(os.google.redirectUri)}</code></div>
+              <div class="rc-form-grid">
+                <div class="rc-form-group" style="margin-bottom:0;"><label class="rc-label">Google Client ID</label><input class="rc-input" name="google_client_id" value="${esc(os.google.clientId || '')}" placeholder="xxxx.apps.googleusercontent.com"></div>
+                <div class="rc-form-group" style="margin-bottom:0;"><label class="rc-label">Google Client Secret</label><input class="rc-input rc-mono" type="password" name="google_client_secret" placeholder="${os.google.hasSecret ? '•••••••••••• (leave blank to keep)' : 'GOCSPX-...'}"></div>
+              </div>
+            </div>
+
+            <div class="rc-subcard">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                <strong><i class="fab fa-apple" style="margin-right:6px;"></i>Sign in with Apple</strong>
+                <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick='RevCord.copyText(${JSON.stringify(os.apple.redirectUri)})'>Copy Return URL</button>
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Return URL: <code>${esc(os.apple.redirectUri)}</code></div>
+              <div class="rc-form-grid">
+                <div class="rc-form-group"><label class="rc-label">Services ID (Client ID)</label><input class="rc-input" name="apple_client_id" value="${esc(os.apple.clientId || '')}" placeholder="com.revcord.auth"></div>
+                <div class="rc-form-group"><label class="rc-label">Team ID</label><input class="rc-input" name="apple_team_id" value="${esc(os.apple.teamId || '')}" placeholder="ABCDE12345"></div>
+                <div class="rc-form-group"><label class="rc-label">Key ID</label><input class="rc-input" name="apple_key_id" value="${esc(os.apple.keyId || '')}" placeholder="XYZ1234567"></div>
+                <div class="rc-form-group"><label class="rc-label">Private Key (.p8 PEM)</label><textarea class="rc-textarea rc-mono" style="min-height:44px;height:68px;" name="apple_private_key" placeholder="${os.apple.hasPrivateKey ? '-----BEGIN PRIVATE KEY----- (saved, paste to replace)' : '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}"></textarea></div>
+              </div>
+            </div>
+
+            <div class="rc-subcard" style="margin-bottom:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                <strong><i class="fab fa-discord" style="margin-right:6px;"></i>Discord Login OAuth2</strong>
+                <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick='RevCord.copyText(${JSON.stringify(os.discord.redirectUri)})'>Copy Redirect URI</button>
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Redirect URI: <code>${esc(os.discord.redirectUri)}</code></div>
+              <div class="rc-form-grid">
+                <div class="rc-form-group" style="margin-bottom:0;"><label class="rc-label">Discord Client ID</label><input class="rc-input" name="discord_client_id" value="${esc(os.discord.clientId || '')}" placeholder="18-20 digit Application ID"></div>
+                <div class="rc-form-group" style="margin-bottom:0;"><label class="rc-label">Discord Client Secret</label><input class="rc-input rc-mono" type="password" name="discord_client_secret" placeholder="${os.discord.hasSecret ? '•••••••••••• (leave blank to keep)' : 'Discord OAuth2 secret'}"></div>
+              </div>
+            </div>
+
+            <button type="submit" name="save_oauth_settings" value="1" class="rc-btn rc-btn-primary">Save Login Providers</button>
+          </form>
+        </div>`
+      : ''
+  }
 
   <div class="rc-card">
     <div class="rc-card-head">

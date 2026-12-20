@@ -42,7 +42,18 @@ import {
   sendSecurityAlertEmail,
   sendTestEmail,
   sendTeamInviteEmail,
+  sendMagicLoginEmail,
 } from './mailer.mjs';
+import {
+  getEffectiveAuthProviders,
+  getPublicAuthProvidersStatus,
+  saveAuthProvidersSettings,
+  issueOAuthState,
+  consumeOAuthState,
+  exchangeGoogleCode,
+  exchangeAppleCode,
+  findOrCreateOAuthUser,
+} from './oauth-providers.mjs';
 import { renderPullCalculatorPage } from './landing-views.mjs';
 import {
   getAccessibleServersForUser,
@@ -757,20 +768,244 @@ export async function handleWebRequest(req, res) {
         return sendHtml(res, renderMessagePage(cfg, 'Telegram', 'Set TELEGRAM_URL in .env.'));
       }
 
+      // Unified OAuth Login/Link finisher helper
+      const completeOAuthLogin = async (provider, profile, stateMeta) => {
+        const resProv = await findOrCreateOAuthUser(db, {
+          provider,
+          providerId: profile.id,
+          email: profile.email,
+          emailVerified: profile.emailVerified !== false,
+          displayName: profile.name,
+          avatarUrl: profile.avatarUrl,
+          linkToUsername: stateMeta?.linkUser || null,
+        });
+        if (!resProv.ok) {
+          return sendHtml(
+            res,
+            renderMessagePage(
+              cfg,
+              'Authentication Error',
+              resProv.error || 'Account sign-in failed.',
+              true,
+              stateMeta?.linkUser ? '/dashboard/settings' : '/login/'
+            ),
+            403
+          );
+        }
+
+        const user = resProv.user;
+        const providerTitle = provider.charAt(0).toUpperCase() + provider.slice(1);
+        if (resProv.linked) {
+          await addAuditLog(user.username, 'auth', `Connected ${providerTitle} login account`);
+          if (!sess.username) {
+            const nextWrap = await rotateSession(sid, res, cfg, { username: user.username });
+            flash(nextWrap.data, 'success', `${providerTitle} account linked to ${user.username}!`);
+            await saveSession(nextWrap.sid, nextWrap.data);
+          } else {
+            flash(sess, 'success', `${providerTitle} account linked to ${user.username}!`);
+            await saveSession(sid, sess);
+          }
+          return redirect(res, appPath(cfg, '/dashboard/settings'));
+        }
+
+        await addAuditLog(
+          user.username,
+          'auth',
+          resProv.created ? `Registered via ${providerTitle} (${profile.name || user.username})` : `Signed in via ${providerTitle} (${profile.name || user.username})`
+        );
+        if (resProv.created && (await getPublicEmailStatus(cfg)).configured && user.email && !user.email.endsWith('.oauth.local')) {
+          runBackground(
+            sendWelcomeEmail(cfg, {
+              to: user.email,
+              username: user.username,
+              dashboardUrl: `${cfg.appUrl}/dashboard`,
+            })
+          );
+        }
+
+        const nextWrap = await rotateSession(sid, res, cfg, {
+          username: user.username,
+          pendingTeamInvite: stateMeta?.pendingTeamInvite || sess.pendingTeamInvite || null,
+        });
+        if (resProv.created) {
+          flash(nextWrap.data, 'success', `Welcome to ${cfg.appName}! Your workspace is ready.`);
+          await saveSession(nextWrap.sid, nextWrap.data);
+        }
+        return redirect(res, appPath(cfg, '/dashboard'));
+      };
+
+      // Google OAuth Starter (/auth/google-login)
+      if (pathname === '/auth/google-login') {
+        const providers = await getEffectiveAuthProviders(cfg);
+        if (!providers.google.enabled) {
+          return sendHtml(
+            res,
+            renderMessagePage(
+              cfg,
+              'Google Sign-In Setup Required',
+              `Configure Google OAuth Client ID & Secret in Dashboard -> Settings (or set GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET). Authorized Redirect URI: ${providers.google.redirectUri}`,
+              true,
+              currentUser ? '/dashboard/settings' : '/login/'
+            ),
+            400
+          );
+        }
+        const isLink = urlObj.searchParams.get('link') === '1' && Boolean(currentUser);
+        const stateTok = await issueOAuthState(db, cfg.sessionSecret, 'google', {
+          pendingTeamInvite: sess.pendingTeamInvite || null,
+          linkUser: isLink ? currentUser.username : null,
+        });
+        const p = new URLSearchParams({
+          client_id: providers.google.clientId,
+          redirect_uri: providers.google.redirectUri,
+          response_type: 'code',
+          scope: 'openid email profile',
+          prompt: 'select_account',
+          state: stateTok,
+        });
+        return redirect(res, `https://accounts.google.com/o/oauth2/v2/auth?${p.toString()}`);
+      }
+
+      // Google OAuth Callback (/auth/google/callback)
+      if (pathname === '/auth/google/callback' || pathname === '/auth/google/callback/') {
+        const oauthError = urlObj.searchParams.get('error');
+        const code = urlObj.searchParams.get('code');
+        const state = urlObj.searchParams.get('state') || '';
+        if (oauthError) return sendHtml(res, renderMessagePage(cfg, 'Google Sign-In Cancelled', `Google error: ${oauthError}`, true, '/login/'), 400);
+        if (!code) return sendHtml(res, renderMessagePage(cfg, 'Google Sign-In Error', 'Missing authorization code.', true, '/login/'), 400);
+
+        const stateMeta = await consumeOAuthState(db, cfg.sessionSecret, 'google', state);
+        if (!stateMeta.ok) {
+          return sendHtml(res, renderMessagePage(cfg, 'Session Expired', 'Google login state expired or invalid. Please try again.', true, '/login/'), 400);
+        }
+        const providers = await getEffectiveAuthProviders(cfg);
+        if (!providers.google.enabled) {
+          return sendHtml(res, renderMessagePage(cfg, 'Config Error', 'Google OAuth credentials are not configured.', true, '/login/'), 500);
+        }
+        const ex = await exchangeGoogleCode({
+          clientId: providers.google.clientId,
+          clientSecret: providers.google.clientSecret,
+          redirectUri: providers.google.redirectUri,
+          code,
+        });
+        if (!ex.ok) {
+          return sendHtml(res, renderMessagePage(cfg, 'Google Sign-In Error', ex.error, true, '/login/'), 400);
+        }
+        return completeOAuthLogin('google', ex, stateMeta);
+      }
+
+      // Apple OAuth Starter (/auth/apple-login)
+      if (pathname === '/auth/apple-login') {
+        const providers = await getEffectiveAuthProviders(cfg);
+        if (!providers.apple.enabled) {
+          return sendHtml(
+            res,
+            renderMessagePage(
+              cfg,
+              'Sign in with Apple Setup Required',
+              `Configure Apple Services ID, Team ID, Key ID & .p8 Private Key in Dashboard -> Settings (or set APPLE_CLIENT_ID, APPLE_TEAM_ID, APPLE_KEY_ID, APPLE_PRIVATE_KEY). Return URL: ${providers.apple.redirectUri}`,
+              true,
+              currentUser ? '/dashboard/settings' : '/login/'
+            ),
+            400
+          );
+        }
+        const isLink = urlObj.searchParams.get('link') === '1' && Boolean(currentUser);
+        const stateTok = await issueOAuthState(db, cfg.sessionSecret, 'apple', {
+          pendingTeamInvite: sess.pendingTeamInvite || null,
+          linkUser: isLink ? currentUser.username : null,
+        });
+        const p = new URLSearchParams({
+          client_id: providers.apple.clientId,
+          redirect_uri: providers.apple.redirectUri,
+          response_type: 'code',
+          scope: 'name email',
+          response_mode: 'form_post',
+          state: stateTok,
+        });
+        return redirect(res, `https://appleid.apple.com/auth/authorize?${p.toString()}`);
+      }
+
+      // Apple OAuth Callback (/auth/apple/callback — supports Apple form_post POST or GET)
+      if (pathname === '/auth/apple/callback' || pathname === '/auth/apple/callback/') {
+        const paramsObj = req.method === 'POST' ? await readFormBody(req) : Object.fromEntries(urlObj.searchParams.entries());
+        const oauthError = paramsObj.error;
+        const code = paramsObj.code;
+        const state = paramsObj.state || '';
+        if (oauthError) return sendHtml(res, renderMessagePage(cfg, 'Apple Sign-In Cancelled', `Apple error: ${oauthError}`, true, '/login/'), 400);
+        if (!code) return sendHtml(res, renderMessagePage(cfg, 'Apple Sign-In Error', 'Missing authorization code.', true, '/login/'), 400);
+
+        const stateMeta = await consumeOAuthState(db, cfg.sessionSecret, 'apple', state);
+        if (!stateMeta.ok) {
+          return sendHtml(res, renderMessagePage(cfg, 'Session Expired', 'Apple login state expired or invalid. Please try again.', true, '/login/'), 400);
+        }
+        const providers = await getEffectiveAuthProviders(cfg);
+        if (!providers.apple.enabled) {
+          return sendHtml(res, renderMessagePage(cfg, 'Config Error', 'Apple Sign-In credentials are not configured.', true, '/login/'), 500);
+        }
+        const ex = await exchangeAppleCode({
+          clientId: providers.apple.clientId,
+          teamId: providers.apple.teamId,
+          keyId: providers.apple.keyId,
+          privateKey: providers.apple.privateKey,
+          redirectUri: providers.apple.redirectUri,
+          code,
+          userJson: paramsObj.user || '',
+        });
+        if (!ex.ok) {
+          return sendHtml(res, renderMessagePage(cfg, 'Apple Sign-In Error', ex.error, true, '/login/'), 400);
+        }
+        return completeOAuthLogin('apple', ex, stateMeta);
+      }
+
+      // RevCord Passwordless Email Magic Sign-In Callback (/auth/magic)
+      if (pathname === '/auth/magic' || pathname === '/auth/magic/') {
+        const rawTok = String(urlObj.searchParams.get('token') || '').trim();
+        if (!rawTok) {
+          return sendHtml(res, renderMessagePage(cfg, 'Invalid Link', 'Missing sign-in link token.', true, '/login/'), 400);
+        }
+        const tokHash = crypto.createHash('sha256').update(rawTok).digest('hex');
+        const row = await db.get('SELECT * FROM magic_links WHERE token_hash = ? AND used = 0 AND expires_at >= ?', tokHash, Date.now());
+        if (!row) {
+          return sendHtml(res, renderMessagePage(cfg, 'Link Expired', 'This sign-in link has already been used or expired. Request a new one from Sign In.', true, '/login/'), 400);
+        }
+        const user = await db.get('SELECT * FROM users WHERE id = ?', row.user_id);
+        if (!user || user.banned !== null) {
+          return sendHtml(res, renderMessagePage(cfg, 'Sign-In Blocked', user?.banned ? `Banned: ${user.banned}` : 'Account not found.', true, '/login/'), 403);
+        }
+        await db.run('UPDATE magic_links SET used = 1 WHERE id = ?', row.id);
+        await addAuditLog(user.username, 'auth', 'Signed in via passwordless email link');
+        await rotateSession(sid, res, cfg, { username: user.username, pendingTeamInvite: sess.pendingTeamInvite || null });
+        return redirect(res, appPath(cfg, '/dashboard'));
+      }
+
       // Discord Login OAuth starter
       if (pathname === '/auth/discord-login') {
-        if (!cfg.clientId) {
-          return sendHtml(res, renderMessagePage(cfg, 'Discord Login', 'Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in .env first.', true, '/login/'), 400);
+        const providers = await getEffectiveAuthProviders(cfg);
+        if (!providers.discord.enabled) {
+          return sendHtml(
+            res,
+            renderMessagePage(
+              cfg,
+              'Discord Login Setup Required',
+              `Configure Discord OAuth Client ID & Secret in Dashboard -> Settings (or set DISCORD_CLIENT_ID & DISCORD_CLIENT_SECRET). Redirect URI: ${providers.discord.redirectUri}`,
+              true,
+              currentUser ? '/dashboard/settings' : '/login/'
+            ),
+            400
+          );
         }
-        const nonce = crypto.randomBytes(16).toString('hex');
-        sess.loginOAuthState = nonce;
-        await saveSession(sid, sess);
+        const isLink = urlObj.searchParams.get('link') === '1' && Boolean(currentUser);
+        const stateTok = await issueOAuthState(db, cfg.sessionSecret, 'discord', {
+          pendingTeamInvite: sess.pendingTeamInvite || null,
+          linkUser: isLink ? currentUser.username : null,
+        });
         const p = new URLSearchParams({
-          client_id: cfg.clientId,
-          redirect_uri: cfg.redirectUri,
+          client_id: providers.discord.clientId,
+          redirect_uri: providers.discord.redirectUri,
           response_type: 'code',
           scope: 'identify email',
-          state: `login:${nonce}`,
+          state: `login:${stateTok}`,
         });
         return redirect(res, `https://discord.com/oauth2/authorize?${p.toString()}`);
       }
@@ -779,9 +1014,30 @@ export async function handleWebRequest(req, res) {
       if (pathname === '/login/' || pathname === '/login') {
         if (currentUser) return redirect(res, appPath(cfg, '/dashboard'));
         let errMsg = null;
+        let okMsg = null;
         let prefillUser = '';
         if (req.method === 'POST') {
           const body = await readFormBody(req);
+          if ('send_magic_link' in body) {
+            const magicEmail = String(body.magic_email || '').trim();
+            if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token. Refresh and try again.';
+            else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(magicEmail)) errMsg = 'Enter a valid email address.';
+            else {
+              okMsg = 'If an active account matches that email and email delivery is enabled, a one-click sign-in link has been sent.';
+              const targetUser = await db.get('SELECT * FROM users WHERE LOWER(email) = LOWER(?) AND banned IS NULL', magicEmail);
+              if (targetUser && (await getPublicEmailStatus(cfg)).configured) {
+                const rawTok = crypto.randomBytes(32).toString('hex');
+                const tokHash = crypto.createHash('sha256').update(rawTok).digest('hex');
+                await db.run('INSERT INTO magic_links (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)', targetUser.id, tokHash, Date.now() + 15 * 60 * 1000);
+                const loginUrl = `${cfg.appUrl}${appPath(cfg, `/auth/magic?token=${rawTok}`)}`;
+                await sendMagicLoginEmail(cfg, { to: targetUser.email, username: targetUser.username, loginUrl });
+                await addAuditLog(targetUser.username, 'auth', 'Passwordless sign-in link emailed');
+              }
+            }
+            const authProviders = await getPublicAuthProvidersStatus(cfg);
+            return sendHtml(res, renderLoginPage(cfg, sess, errMsg, prefillUser, authProviders, okMsg));
+          }
+
           prefillUser = sanitize(body.username) || '';
           const pw = String(body.password || '');
           if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token. Refresh and try again.';
@@ -831,7 +1087,8 @@ export async function handleWebRequest(req, res) {
             }
           }
         }
-        return sendHtml(res, renderLoginPage(cfg, sess, errMsg, prefillUser));
+        const authProviders = await getPublicAuthProvidersStatus(cfg);
+        return sendHtml(res, renderLoginPage(cfg, sess, errMsg, prefillUser, authProviders, okMsg));
       }
 
       // Register
@@ -896,7 +1153,8 @@ export async function handleWebRequest(req, res) {
             return redirect(res, appPath(cfg, '/dashboard'));
           }
         }
-        return sendHtml(res, renderRegisterPage(cfg, sess, errMsg, prefill, userCount === 0));
+        const authProviders = await getPublicAuthProvidersStatus(cfg);
+        return sendHtml(res, renderRegisterPage(cfg, sess, errMsg, prefill, userCount === 0, authProviders));
       }
 
       // Forgot Password (Real SMTP / Resend / Mailjet Link)
@@ -996,22 +1254,22 @@ export async function handleWebRequest(req, res) {
 
         // Flow 1: Sign in with Discord
         if (state.startsWith('login:')) {
-          const nonce = state.slice(6);
-          if (!sess.loginOAuthState || sess.loginOAuthState !== nonce) {
+          const stateMeta = await consumeOAuthState(db, cfg.sessionSecret, 'discord', state.slice(6));
+          if (!stateMeta.ok) {
             return sendHtml(res, renderMessagePage(cfg, 'Invalid State', 'Login session expired. Try again.', true, '/login/'), 400);
           }
-          sess.loginOAuthState = null;
-          if (!cfg.clientId || !cfg.clientSecret) {
-            return sendHtml(res, renderMessagePage(cfg, 'Config Error', 'DISCORD_CLIENT_ID / SECRET missing in .env.', true, '/login/'), 500);
+          const providers = await getEffectiveAuthProviders(cfg);
+          if (!providers.discord.enabled) {
+            return sendHtml(res, renderMessagePage(cfg, 'Config Error', 'Discord Login credentials are not configured.', true, '/login/'), 500);
           }
           const tRes = await fetch('https://discord.com/api/v10/oauth2/token', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({
               grant_type: 'authorization_code',
-              client_id: cfg.clientId,
-              client_secret: cfg.clientSecret,
-              redirect_uri: cfg.redirectUri,
+              client_id: providers.discord.clientId,
+              client_secret: providers.discord.clientSecret,
+              redirect_uri: providers.discord.redirectUri,
               code,
             }).toString(),
           });
@@ -1026,40 +1284,18 @@ export async function handleWebRequest(req, res) {
           if (!meRes.ok || !me?.id) {
             return sendHtml(res, renderMessagePage(cfg, 'OAuth Error', 'Could not read Discord profile.', true, '/login/'), 400);
           }
-          let user = await db.get('SELECT * FROM users WHERE discord_id = ?', me.id);
-          if (!user && me.email) {
-            user = await db.get('SELECT * FROM users WHERE LOWER(email) = LOWER(?)', me.email);
-            if (user) await db.run('UPDATE users SET discord_id = ? WHERE id = ?', me.id, user.id);
-          }
-          if (!user) {
-            const count = (await db.get('SELECT COUNT(*) AS cnt FROM users')).cnt;
-            const isFirst = count === 0;
-            let baseUn = String(me.username || 'user').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24) || 'discord_user';
-            if (baseUn.length < 3) baseUn = 'user_' + baseUn;
-            let candUn = baseUn;
-            let suffix = 1;
-            while (await db.get('SELECT id FROM users WHERE LOWER(username) = LOWER(?)', candUn)) {
-              candUn = `${baseUn.slice(0, 20)}_${suffix++}`;
-            }
-            const email = me.email || `${me.id}@discord.local`;
-            await db.run(
-              'INSERT INTO users (username, email, password, role, admin, discord_id, recovery_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
-              candUn,
-              email,
-              hashPassword(crypto.randomBytes(24).toString('hex')),
-              isFirst ? 'admin' : 'member',
-              isFirst ? 1 : 0,
-              me.id,
-              'RC-' + crypto.randomBytes(12).toString('hex').toUpperCase()
-            );
-            user = await db.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', candUn);
-          }
-          if (user.banned !== null) {
-            return sendHtml(res, renderMessagePage(cfg, 'Banned', 'Account banned: ' + user.banned, true, '/login/'), 403);
-          }
-          await addAuditLog(user.username, 'auth', `Signed in via Discord (${me.username})`);
-          await rotateSession(sid, res, cfg, { username: user.username, pendingTeamInvite: sess.pendingTeamInvite || null });
-          return redirect(res, appPath(cfg, '/dashboard'));
+          const avatarUrl = me.avatar ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.png` : '';
+          return completeOAuthLogin(
+            'discord',
+            {
+              id: String(me.id),
+              email: String(me.email || '').trim(),
+              emailVerified: me.verified !== false,
+              name: String(me.username || 'discord_user'),
+              avatarUrl,
+            },
+            stateMeta
+          );
         }
 
         // Flow 2: Member Verify OAuth
@@ -2705,6 +2941,28 @@ export async function handleWebRequest(req, res) {
             await saveSession(sid, sess);
             return redirect(res, appPath(cfg, '/dashboard/settings'));
           }
+          if ('save_oauth_settings' in body) {
+            if (!currentUser.admin) {
+              flash(sess, 'error', 'Admin privileges required to configure login providers.');
+            } else {
+              await saveAuthProvidersSettings(body);
+              await addAuditLog(currentUser.username, 'auth', 'Updated OAuth login provider settings (Google/Apple/Discord)');
+              flash(sess, 'success', 'Login provider credentials saved!');
+            }
+            await saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
+          if ('unlink_provider' in body) {
+            const pKey = String(body.unlink_provider || '').trim();
+            const colMap = { google: 'google_id', apple: 'apple_id', discord: 'discord_id' };
+            if (colMap[pKey]) {
+              await db.run(`UPDATE users SET "${colMap[pKey]}" = NULL WHERE id = ?`, currentUser.id);
+              await addAuditLog(currentUser.username, 'auth', `Disconnected ${pKey} sign-in method`);
+              flash(sess, 'success', `${pKey.charAt(0).toUpperCase() + pKey.slice(1)} account disconnected.`);
+            }
+            await saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/settings'));
+          }
           if ('send_test_email' in body) {
             const testRes = await sendTestEmail(cfg, { to: currentUser.email, username: currentUser.username });
             if (testRes.ok) {
@@ -2857,9 +3115,10 @@ export async function handleWebRequest(req, res) {
         const freshUser = await getAuthenticatedUser(sess);
         const apiKeys = await db.all('SELECT id, name, key_prefix, last_used_at, created_at FROM api_keys WHERE owner = ? ORDER BY id DESC', freshUser.username);
         const emailStatus = await getPublicEmailStatus(cfg);
+        const oauthStatus = await getPublicAuthProvidersStatus(cfg);
         const flashes = takeFlashes(sess);
         await saveSession(sid, sess);
-        return sendHtml(res, renderAppShell(cfg, freshUser, allUserServers, null, flashes, 'Settings', 'settings', renderSettingsView(cfg, sess, freshUser, { apiKeys, showEnableQr, showDisable2fa, newRawKey, emailStatus })));
+        return sendHtml(res, renderAppShell(cfg, freshUser, allUserServers, null, flashes, 'Settings', 'settings', renderSettingsView(cfg, sess, freshUser, { apiKeys, showEnableQr, showDisable2fa, newRawKey, emailStatus, oauthStatus })));
       }
 
       // 9. Developers (/dashboard/developers)

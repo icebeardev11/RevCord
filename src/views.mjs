@@ -80,8 +80,32 @@ ${pageHead(cfg, title)}
 </html>`;
 }
 
-export function renderLoginPage(cfg, sess, errMsg = null, prefillUser = '') {
-  const discordLoginUrl = cfg.clientId ? appPath(cfg, '/auth/discord-login') : null;
+function renderAuthProvidersBlock(cfg, providers, verb = 'Continue') {
+  const p = providers || {};
+  const googleConfigured = Boolean(p.google?.enabled);
+  const appleConfigured = Boolean(p.apple?.enabled);
+  const discordConfigured = Boolean(p.discord?.enabled || cfg.clientId);
+
+  const googleSvg = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.8-5.4 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.3 14.5 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/></svg>`;
+  const appleSvg = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16.4 12.7c0-2.1 1.7-3.1 1.8-3.2-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.1.8-.6 0-1.6-.8-2.7-.7-1.4 0-2.7.8-3.4 2.1-1.5 2.5-.4 6.3 1 8.3.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.7-.7 1.2 0 1.6.7 2.7.7 1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1 0-2.2-.8-2.2-3.2zM14.3 6.3c.6-.7 1-1.7.9-2.7-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.6 1 .1 1.9-.5 2.5-1.2z"/></svg>`;
+
+  return `<div class="rc-oauth-stack">
+    <a href="${esc(appPath(cfg, '/auth/google-login'))}" class="rc-btn rc-oauth-btn rc-oauth-google">
+      <span class="rc-oauth-left">${googleSvg}<span>${esc(verb)} with Google</span></span>
+      ${googleConfigured ? '<i class="fas fa-chevron-right rc-oauth-arrow"></i>' : '<span class="rc-oauth-badge">Setup</span>'}
+    </a>
+    <a href="${esc(appPath(cfg, '/auth/apple-login'))}" class="rc-btn rc-oauth-btn rc-oauth-apple">
+      <span class="rc-oauth-left">${appleSvg}<span>${esc(verb)} with Apple</span></span>
+      ${appleConfigured ? '<i class="fas fa-chevron-right rc-oauth-arrow"></i>' : '<span class="rc-oauth-badge">Setup</span>'}
+    </a>
+    <a href="${esc(appPath(cfg, '/auth/discord-login'))}" class="rc-btn rc-oauth-btn rc-oauth-discord">
+      <span class="rc-oauth-left"><i class="fab fa-discord" style="font-size:17px;"></i><span>${esc(verb)} with Discord</span></span>
+      ${discordConfigured ? '<i class="fas fa-chevron-right rc-oauth-arrow"></i>' : '<span class="rc-oauth-badge">Setup</span>'}
+    </a>
+  </div>`;
+}
+
+export function renderLoginPage(cfg, sess, errMsg = null, prefillUser = '', providers = null, okMsg = null) {
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 ${pageHead(cfg, 'Sign In')}
@@ -91,10 +115,15 @@ ${pageHead(cfg, 'Sign In')}
       <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
-    <h1 class="rc-auth-title">Sign In</h1>
-    <p class="rc-auth-sub">New to ${esc(cfg.appName)}? <a href="${esc(appPath(cfg, '/register/'))}">Create new account</a>.</p>
+    <h1 class="rc-auth-title">Sign In to ${esc(cfg.appName)}</h1>
+    <p class="rc-auth-sub">New here? <a href="${esc(appPath(cfg, '/register/'))}">Create a ${esc(cfg.appName)} account</a>.</p>
 
     ${errMsg ? `<div class="rc-alert rc-alert-error"><i class="fas fa-exclamation-triangle"></i><span>${esc(errMsg)}</span></div>` : ''}
+    ${okMsg ? `<div class="rc-alert rc-alert-success"><i class="fas fa-check-circle"></i><span>${esc(okMsg)}</span></div>` : ''}
+
+    ${renderAuthProvidersBlock(cfg, providers, 'Continue')}
+
+    <div class="rc-divider">OR SIGN IN WITH ${esc(cfg.appName.toUpperCase())} ACCOUNT</div>
 
     <form method="post">
       ${csrfField(sess)}
@@ -116,18 +145,22 @@ ${pageHead(cfg, 'Sign In')}
         <label class="rc-label">2FA Code <span style="color:var(--text-muted);font-weight:400;">(if enabled)</span></label>
         <input class="rc-input" type="text" name="twofactor" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code">
       </div>
-      <button type="submit" name="login" value="1" class="rc-btn rc-btn-primary" style="width:100%;">Sign In</button>
+      <button type="submit" name="login" value="1" class="rc-btn rc-btn-primary" style="width:100%;">
+        <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" style="width:16px;height:16px;" alt="">
+        <span>Sign In with ${esc(cfg.appName)}</span>
+      </button>
     </form>
 
-    <div class="rc-divider">OR CONTINUE WITH</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-      ${
-        discordLoginUrl
-          ? `<a href="${esc(discordLoginUrl)}" class="rc-btn rc-btn-primary" style="background:#5865f2;"><i class="fab fa-discord"></i> Discord</a>`
-          : `<button type="button" class="rc-btn rc-btn-ghost" disabled title="Configure DISCORD_CLIENT_ID in .env"><i class="fab fa-discord"></i> Discord</button>`
-      }
-      <a href="${esc(appPath(cfg, '/register/'))}" class="rc-btn rc-btn-ghost"><i class="fas fa-user-plus"></i> Register</a>
-    </div>
+    <details class="rc-magic-box">
+      <summary><i class="fas fa-envelope-open-text"></i> Passwordless: Email Sign-In Link</summary>
+      <form method="post" style="margin-top:12px;">
+        ${csrfField(sess)}
+        <div style="display:flex;gap:8px;">
+          <input class="rc-input" type="email" name="magic_email" placeholder="Enter your account email" required style="height:40px;">
+          <button type="submit" name="send_magic_link" value="1" class="rc-btn rc-btn-ghost rc-btn-sm" style="height:40px;">Send Link</button>
+        </div>
+      </form>
+    </details>
   </div>
   <div style="position:fixed;bottom:18px;font-size:13px;color:var(--text-muted);">
     <a href="${esc(appPath(cfg, '/'))}" style="color:var(--text-secondary);background:var(--bg-card);border:1px solid var(--border-subtle);padding:8px 14px;border-radius:6px;display:inline-flex;align-items:center;gap:8px;">
@@ -139,7 +172,7 @@ ${pageHead(cfg, 'Sign In')}
 </html>`;
 }
 
-export function renderRegisterPage(cfg, sess, errMsg = null, prefill = {}, isFirstUser = false) {
+export function renderRegisterPage(cfg, sess, errMsg = null, prefill = {}, isFirstUser = false, providers = null) {
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 ${pageHead(cfg, 'Create Account', recaptchaHead(cfg, 'register'))}
@@ -149,11 +182,15 @@ ${pageHead(cfg, 'Create Account', recaptchaHead(cfg, 'register'))}
       <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
-    <h1 class="rc-auth-title">Create Account</h1>
+    <h1 class="rc-auth-title">Create ${esc(cfg.appName)} Account</h1>
     <p class="rc-auth-sub">Already have an account? <a href="${esc(appPath(cfg, '/login/'))}">Sign in</a>.</p>
 
     ${isFirstUser ? `<div class="rc-alert rc-alert-info"><i class="fas fa-crown"></i><span>First registered account automatically receives <strong>Admin</strong> access.</span></div>` : ''}
     ${errMsg ? `<div class="rc-alert rc-alert-error"><i class="fas fa-exclamation-triangle"></i><span>${esc(errMsg)}</span></div>` : ''}
+
+    ${renderAuthProvidersBlock(cfg, providers, 'Sign up')}
+
+    <div class="rc-divider">OR REGISTER WITH EMAIL &amp; PASSWORD</div>
 
     <form method="post">
       ${csrfField(sess)}
@@ -168,7 +205,7 @@ ${pageHead(cfg, 'Create Account', recaptchaHead(cfg, 'register'))}
         </div>
       </div>
       <p style="font-size:13px;color:var(--text-muted);margin:0 0 18px;">By registering you agree to our <a href="${esc(appPath(cfg, '/terms/'))}" target="_blank">Terms &amp; Privacy</a>.</p>
-      <button type="submit" name="register" value="1" class="rc-btn rc-btn-primary" style="width:100%;">Create Account</button>
+      <button type="submit" name="register" value="1" class="rc-btn rc-btn-primary" style="width:100%;">Create ${esc(cfg.appName)} Account</button>
     </form>
   </div>
 </body>

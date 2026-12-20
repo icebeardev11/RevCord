@@ -342,20 +342,39 @@ export async function sendTestEmail(cfg, { to, username }) {
   });
 }
 
-export async function sendTeamInviteEmail(cfg, { to, inviter, roleLabel, inviteUrl }) {
+export async function sendTeamInviteEmail(cfg, { to, inviter, inviterName, roleLabel, inviteUrl }) {
+  const hostName = inviter || inviterName || 'Team Owner';
   return sendMail(cfg, {
-    owner: inviter,
+    owner: hostName,
     to,
     toName: to,
-    subject: `${inviter} invited you to manage servers on ${cfg.appName}`,
+    subject: `${hostName} invited you to manage servers on ${cfg.appName}`,
     badge: 'TEAM INVITATION',
-    headline: `Join ${inviter}'s Team`,
+    headline: `Join ${hostName}'s Team`,
     bodyHtml: `
-      <p style="margin:0 0 12px;"><strong>${esc(inviter)}</strong> invited you as a <strong>${esc(roleLabel)}</strong> on <strong>${esc(cfg.appName)}</strong>.</p>
+      <p style="margin:0 0 12px;"><strong>${esc(hostName)}</strong> invited you as a <strong>${esc(roleLabel)}</strong> on <strong>${esc(cfg.appName)}</strong>.</p>
       <p style="margin:0 0 12px;">Click the button below while signed in (or sign up with your account) to accept your workspace permissions:</p>
     `,
     ctaLabel: 'Accept Team Invite',
     ctaUrl: inviteUrl,
     footerNote: 'If you were not expecting this invitation, you can safely ignore this message.',
+  });
+}
+
+export async function sendMagicLoginEmail(cfg, { to, username, loginUrl }) {
+  return sendMail(cfg, {
+    owner: username,
+    to,
+    toName: username,
+    subject: `${cfg.appName} Sign-In Link`,
+    badge: 'ONE-CLICK SIGN IN',
+    headline: `Sign In to ${cfg.appName}`,
+    bodyHtml: `
+      <p style="margin:0 0 12px;">Hey <strong>${esc(username)}</strong>,</p>
+      <p style="margin:0 0 12px;">Click the button below within <strong>15 minutes</strong> to sign in securely to your ${esc(cfg.appName)} account:</p>
+    `,
+    ctaLabel: `Sign In to ${cfg.appName}`,
+    ctaUrl: loginUrl,
+    footerNote: 'If you did not request this sign-in link, you can safely ignore this email.',
   });
 }

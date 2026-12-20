@@ -2062,3 +2062,77 @@ html.rc-js-motion .rc-land-section .rc-reveal:not(.is-visible) {
   }
   .rc-reveal { opacity: 1; transform: none; }
 }
+
+/* Multi-Provider OAuth Stack (Google, Apple, Discord, App Login) */
+.rc-oauth-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rc-oauth-btn {
+  width: 100%;
+  height: 44px;
+  padding: 0 15px;
+  justify-content: space-between;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 6px;
+}
+.rc-oauth-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.rc-oauth-discord {
+  background: rgba(88, 101, 242, 0.14);
+  border-color: rgba(88, 101, 242, 0.34);
+}
+.rc-oauth-discord:hover {
+  background: rgba(88, 101, 242, 0.24);
+  border-color: rgba(88, 101, 242, 0.6);
+}
+.rc-oauth-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 500;
+}
+.rc-oauth-arrow {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.rc-oauth-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+.rc-magic-box {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.rc-magic-box summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+.rc-magic-box summary::-webkit-details-marker { display: none; }
+.rc-magic-box summary:hover { color: var(--text-primary); }
+.rc-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 640px) {
+  .rc-provider-grid { grid-template-columns: 1fr; }
+}

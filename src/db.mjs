@@ -16,11 +16,14 @@ const SERIAL_INSERT_TABLES = new Set([
   'api_keys',
   'password_resets',
   'team_members',
-  'backups'
+  'backups',
+  'magic_links'
 ]);
 
 const USER_EXTRA_COLS = [
   ['discord_id', 'TEXT DEFAULT NULL'],
+  ['google_id', 'TEXT DEFAULT NULL'],
+  ['apple_id', 'TEXT DEFAULT NULL'],
   ['recovery_key', 'TEXT DEFAULT NULL'],
   ['notify_account', 'INTEGER NOT NULL DEFAULT 1'],
   ['notify_verify', 'INTEGER NOT NULL DEFAULT 1'],
@@ -110,6 +113,8 @@ function buildSchemaSql(isPg) {
       darkmode INTEGER NOT NULL DEFAULT 0,
       expiry ${bigInt} DEFAULT NULL,
       discord_id TEXT DEFAULT NULL,
+      google_id TEXT DEFAULT NULL,
+      apple_id TEXT DEFAULT NULL,
       recovery_key TEXT DEFAULT NULL,
       notify_account INTEGER NOT NULL DEFAULT 1,
       notify_verify INTEGER NOT NULL DEFAULT 1,
@@ -285,6 +290,15 @@ function buildSchemaSql(isPg) {
       created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
     CREATE INDEX IF NOT EXISTS idx_backups_owner ON backups(owner, created_at);
+
+    CREATE TABLE IF NOT EXISTS magic_links (
+      id ${pk},
+      user_id INTEGER NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at ${bigInt} NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
+    );
   `;
 }
 
@@ -420,6 +434,11 @@ async function createPostgresAdapter(pgUrl) {
     SELECT
       to_regclass('public.backups') AS has_backups,
       to_regclass('public.team_members') AS has_teams,
+      to_regclass('public.magic_links') AS has_magic,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'apple_id'
+      ) AS has_user_oauth,
       EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'servers' AND column_name = 'auto_backup_enabled'
@@ -429,7 +448,7 @@ async function createPostgresAdapter(pgUrl) {
         WHERE table_schema = 'public' AND table_name = 'blacklist' AND column_name = 'country'
       ) AS has_bl_cols
   `);
-  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols);
+  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_magic && check.rows[0]?.has_user_oauth && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols);
   if (!schemaOk) {
     const client = await pool.connect();
     try {
