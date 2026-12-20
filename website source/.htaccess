@@ -1,4 +1,5 @@
 Options -Indexes
+DirectoryIndex index.php
 
 <FilesMatch "^\.env|revcord_db_schema\.sql">
     <IfModule mod_authz_core.c>
