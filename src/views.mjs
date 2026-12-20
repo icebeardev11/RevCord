@@ -445,12 +445,6 @@ ${pageHead(cfg, 'Verify in ' + serverTitle, refreshMeta)}
                         </button>
                         <div class="rc-vf-note">${!hasClientId ? 'Configure a Discord Bot in Dashboard &rarr; Bots to activate live OAuth.' : 'Verification currently unavailable.'}</div>`
                   }
-                  <form method="post" style="margin:0;">
-                    ${csrfField(sess)}
-                    <button type="submit" name="optout" value="1" class="rc-vf-optout">
-                      <i class="fas fa-sign-out-alt"></i> Opt Out &amp; Remove Data
-                    </button>
-                  </form>
                 </div>`
               : ''
         }
