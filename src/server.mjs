@@ -57,6 +57,15 @@ import {
 } from './oauth-providers.mjs';
 import { renderPullCalculatorPage } from './landing-views.mjs';
 import {
+  PLATFORM_FEE_RATE,
+  MIN_SELL_MEMBERS,
+  isValidLtcAddress,
+  renderSellerMarketView,
+  renderPublicMarketPage,
+  renderMarketCheckoutPage,
+  renderAdminMarketSection,
+} from './marketplace.mjs';
+import {
   getAccessibleServersForUser,
   hasServerPerm,
   createBackupSnapshot,
@@ -1698,6 +1707,98 @@ export async function handleWebRequest(req, res) {
         return redirect(res, appPath(cfg, '/login/'));
       }
 
+      // Public Member Marketplace (/market)
+      if (pathname === '/market' || pathname === '/market/') {
+        const category = String(urlObj.searchParams.get('category') || 'All').trim();
+        const sort = String(urlObj.searchParams.get('sort') || 'newest').trim();
+        const query = String(urlObj.searchParams.get('q') || '').trim();
+
+        const rawListings = await db.all(`
+          SELECT l.*, s.name AS server_name,
+            (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
+          FROM market_listings l
+          LEFT JOIN servers s ON s.id = l.server_id
+          WHERE l.status = 'active'
+          ORDER BY l.id DESC
+        `);
+
+        let listings = rawListings.filter((l) => {
+          if (Number(l.auth_count || 0) < MIN_SELL_MEMBERS) return false;
+          if (category && category !== 'All' && l.category !== category) return false;
+          if (query) {
+            const ql = query.toLowerCase();
+            if (!String(l.title || '').toLowerCase().includes(ql) && !String(l.owner || '').toLowerCase().includes(ql)) return false;
+          }
+          return true;
+        });
+
+        if (sort === 'price_asc') listings.sort((a, b) => Number(a.price_per_100) - Number(b.price_per_100));
+        else if (sort === 'price_desc') listings.sort((a, b) => Number(b.price_per_100) - Number(a.price_per_100));
+        else if (sort === 'stock_desc') listings.sort((a, b) => Number(b.auth_count) - Number(a.auth_count));
+
+        return sendHtml(res, renderPublicMarketPage(cfg, currentUser, { listings, category, sort, query }));
+      }
+
+      // Public Marketplace LTC Checkout (/market/checkout/:id)
+      const marketCheckoutMatch = pathname.match(/^\/market\/checkout\/(\d+)\/?$/);
+      if (marketCheckoutMatch) {
+        const lid = Number(marketCheckoutMatch[1]);
+        const listing = await db.get(
+          `SELECT l.*, s.name AS server_name,
+             (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
+           FROM market_listings l
+           LEFT JOIN servers s ON s.id = l.server_id
+           WHERE l.id = ? AND l.status = 'active'`,
+          lid
+        );
+        if (!listing) {
+          return sendHtml(res, renderMessagePage(cfg, 'Listing Not Found', 'This marketplace listing is no longer available.', true, '/market'), 404);
+        }
+
+        let qty = Number(urlObj.searchParams.get('qty') || 100);
+        let errMsg = null;
+        let okOrder = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          qty = Math.max(100, Math.floor(Number(body.qty || 100) / 100) * 100);
+          const targetGuild = String(body.target_guild_id || '').trim();
+          const buyerEmail = String(body.buyer_email || '').trim();
+          const txHash = String(body.tx_hash || '').trim();
+          const maxStock = Number(listing.auth_count || 0);
+
+          if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token. Please refresh and retry.';
+          else if (!/^\d{17,20}$/.test(targetGuild)) errMsg = 'Enter a valid 17-20 digit Discord Guild ID.';
+          else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail)) errMsg = 'Enter a valid contact email.';
+          else if (txHash.length < 16) errMsg = 'Enter a valid Litecoin transaction hash (TXID).';
+          else if (qty > maxStock) errMsg = `Maximum available stock is ${maxStock} authorized members.`;
+          else {
+            const gross = Number(((qty / 100) * Number(listing.price_per_100)).toFixed(2));
+            const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
+            const sellerNet = Number((gross - fee).toFixed(2));
+            await db.run(
+              `INSERT INTO market_orders (listing_id, seller, buyer, buyer_email, target_guild_id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+              listing.id,
+              listing.owner,
+              currentUser?.username || 'guest',
+              buyerEmail,
+              targetGuild,
+              qty,
+              gross,
+              fee,
+              sellerNet,
+              txHash
+            );
+            okOrder = await db.get('SELECT * FROM market_orders WHERE tx_hash = ? ORDER BY id DESC LIMIT 1', txHash);
+            await addAuditLog(listing.owner, 'market', `New pending order #${okOrder?.id || ''} for ${qty} members ($${gross.toFixed(2)})`);
+          }
+        }
+
+        await saveSession(sid, sess);
+        return sendHtml(res, renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, errMsg, okOrder }));
+      }
+
       // Auth wall for all Dashboard & Admin routes
       if (!currentUser) {
         return redirect(res, appPath(cfg, '/login/'));
@@ -1736,6 +1837,110 @@ export async function handleWebRequest(req, res) {
       const ownedUserServers = accessCtx.ownedServers;
       const allUserServers = accessCtx.allServers;
       const activeUserServers = allUserServers.filter((s) => !s.deleted_at);
+
+      // Sell Members Dashboard (/dashboard/market)
+      if (pathname === '/dashboard/market' || pathname === '/dashboard/market/') {
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('save_payout_address' in body) {
+            const addr = String(body.ltc_payout_address || '').trim();
+            if (!isValidLtcAddress(addr)) {
+              flash(sess, 'error', 'Enter a valid Litecoin (LTC) address starting with L, M, or ltc1.');
+            } else {
+              await db.run('UPDATE users SET ltc_payout_address = ? WHERE id = ?', addr, currentUser.id);
+              currentUser.ltc_payout_address = addr;
+              await addAuditLog(currentUser.username, 'market', 'Updated LTC payout address');
+              flash(sess, 'success', 'LTC payout address saved!');
+            }
+          } else if ('create_listing' in body) {
+            const srvId = Number(body.server_id || 0);
+            const title = sanitize(body.title);
+            const category = sanitize(body.category) || 'Gaming';
+            const pricePer100 = Number(Number(body.price_per_100 || 0).toFixed(2));
+            const srv = ownedUserServers.find((s) => Number(s.id) === srvId && !s.deleted_at);
+            if (!srv || !srv.guildid) {
+              flash(sess, 'error', 'Select a valid server you own with a configured Guild ID.');
+            } else {
+              const cntRow = await db.get('SELECT COUNT(*) AS c FROM members WHERE server = ? AND authorized = 1', String(srv.guildid));
+              const authCount = Number(cntRow?.c || 0);
+              if (authCount < MIN_SELL_MEMBERS) {
+                flash(sess, 'error', `Minimum ${MIN_SELL_MEMBERS} authorized members required to sell. "${srv.name}" currently has ${authCount}.`);
+              } else if (!title || title.length < 4) {
+                flash(sess, 'error', 'Enter a descriptive product title (at least 4 characters).');
+              } else if (!Number.isFinite(pricePer100) || pricePer100 < 0.1 || pricePer100 > 500) {
+                flash(sess, 'error', 'Price per 100 members must be between $0.10 and $500.00.');
+              } else {
+                await db.run(
+                  `INSERT INTO market_listings (owner, server_id, guildid, title, category, price_per_100, min_qty, status)
+                   VALUES (?, ?, ?, ?, ?, ?, 100, 'active')`,
+                  currentUser.username,
+                  srv.id,
+                  String(srv.guildid),
+                  title.slice(0, 90),
+                  category,
+                  pricePer100
+                );
+                await addAuditLog(currentUser.username, 'market', `Created listing "${title}" at $${pricePer100.toFixed(2)}/100`);
+                flash(sess, 'success', 'Listing published to the marketplace!');
+              }
+            }
+          } else if ('toggle_listing' in body) {
+            const lid = Number(body.toggle_listing || 0);
+            const row = await db.get('SELECT * FROM market_listings WHERE id = ? AND owner = ?', lid, currentUser.username);
+            if (row) {
+              const nextStatus = row.status === 'active' ? 'paused' : 'active';
+              await db.run('UPDATE market_listings SET status = ? WHERE id = ?', nextStatus, lid);
+              flash(sess, 'success', `Listing ${nextStatus}.`);
+            }
+          } else if ('delete_listing' in body) {
+            const lid = Number(body.delete_listing || 0);
+            await db.run('DELETE FROM market_listings WHERE id = ? AND owner = ?', lid, currentUser.username);
+            flash(sess, 'success', 'Listing removed.');
+          }
+          await saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/market'));
+        }
+
+        const sellerServers = await Promise.all(
+          ownedUserServers
+            .filter((s) => !s.deleted_at)
+            .map(async (s) => {
+              const cnt = s.guildid
+                ? await db.get('SELECT COUNT(*) AS c FROM members WHERE server = ? AND authorized = 1', String(s.guildid))
+                : { c: 0 };
+              return { ...s, auth_count: Number(cnt?.c || 0) };
+            })
+        );
+        const listings = await db.all(
+          `SELECT l.*, s.name AS server_name,
+             (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
+           FROM market_listings l
+           LEFT JOIN servers s ON s.id = l.server_id
+           WHERE l.owner = ?
+           ORDER BY l.id DESC`,
+          currentUser.username
+        );
+        const sales = await db.all('SELECT * FROM market_orders WHERE seller = ? ORDER BY id DESC LIMIT 30', currentUser.username);
+        const payouts = await db.all('SELECT * FROM market_payouts WHERE seller = ? ORDER BY id DESC LIMIT 20', currentUser.username);
+        const freshUser = (await db.get('SELECT * FROM users WHERE id = ?', currentUser.id)) || currentUser;
+        const flashes = takeFlashes(sess);
+        await saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            freshUser,
+            allUserServers,
+            null,
+            flashes,
+            'Sell Members',
+            'market',
+            renderSellerMarketView(cfg, sess, freshUser, { servers: sellerServers, listings, sales, payouts })
+          )
+        );
+      }
 
       // 1. Dashboard Overview (/dashboard)
       if (pathname === '/dashboard' || pathname === '/dashboard/') {
@@ -3263,6 +3468,42 @@ export async function handleWebRequest(req, res) {
             flash(sess, 'success', `User ${body.unbanacc} unbanned.`);
           } else if ('editacc' in body) {
             editingUser = await db.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', sanitize(body.editacc));
+          } else if ('approve_market_order' in body) {
+            const oid = Number(body.approve_market_order || 0);
+            const order = await db.get("SELECT * FROM market_orders WHERE id = ? AND status = 'pending'", oid);
+            if (order) {
+              await db.run("UPDATE market_orders SET status = 'approved', approved_at = datetime('now') WHERE id = ?", oid);
+              await db.run(
+                'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                Number(order.seller_net_usd || 0),
+                order.seller
+              );
+              await addAuditLog(order.seller, 'market', `Order #${oid} approved — credited $${Number(order.seller_net_usd).toFixed(2)} (after 13% fee)`);
+              flash(sess, 'success', `Order #${oid} approved! Credited $${Number(order.seller_net_usd).toFixed(2)} to ${order.seller} (kept $${Number(order.fee_usd).toFixed(2)} fee).`);
+            }
+          } else if ('reject_market_order' in body) {
+            const oid = Number(body.reject_market_order || 0);
+            await db.run("UPDATE market_orders SET status = 'rejected' WHERE id = ? AND status = 'pending'", oid);
+            flash(sess, 'success', `Order #${oid} rejected.`);
+          } else if ('mark_seller_paid' in body) {
+            const sellerUn = sanitize(body.mark_seller_paid);
+            const txHash = sanitize(body.payout_tx_hash) || null;
+            const sellerRow = await db.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', sellerUn);
+            const amt = Number(sellerRow?.market_balance || 0);
+            if (sellerRow && amt > 0 && sellerRow.ltc_payout_address) {
+              await db.run(
+                'INSERT INTO market_payouts (seller, ltc_address, amount_usd, tx_hash) VALUES (?, ?, ?, ?)',
+                sellerRow.username,
+                sellerRow.ltc_payout_address,
+                Number(amt.toFixed(2)),
+                txHash
+              );
+              await db.run('UPDATE users SET market_balance = 0 WHERE id = ?', sellerRow.id);
+              await addAuditLog(sellerRow.username, 'market', `Weekly LTC payout sent: $${amt.toFixed(2)} to ${sellerRow.ltc_payout_address}`);
+              flash(sess, 'success', `Marked ${sellerRow.username} paid ($${amt.toFixed(2)}).`);
+            } else {
+              flash(sess, 'error', 'Seller has no balance or no LTC payout address set.');
+            }
           } else if ('saveacc' in body) {
             const target = sanitize(body.saveacc);
             await db.run(
@@ -3289,7 +3530,14 @@ export async function handleWebRequest(req, res) {
         const flashes = takeFlashes(sess);
         await saveSession(sid, sess);
 
-        const bodyHtml = `<div class="rc-card">
+        const pendingOrders = await db.all("SELECT * FROM market_orders WHERE status = 'pending' ORDER BY id DESC LIMIT 50");
+        const payoutQueue = await db.all('SELECT username, email, market_balance, ltc_payout_address FROM users WHERE COALESCE(market_balance, 0) > 0 ORDER BY market_balance DESC');
+        const recentPayouts = await db.all('SELECT * FROM market_payouts ORDER BY id DESC LIMIT 20');
+        const feeRow = await db.get("SELECT COALESCE(SUM(fee_usd), 0) AS total_fee FROM market_orders WHERE status = 'approved'");
+        const totalFeeEarned = Number(feeRow?.total_fee || 0);
+        const marketAdminHtml = renderAdminMarketSection(cfg, sess, { pendingOrders, payoutQueue, recentPayouts, totalFeeEarned });
+
+        const bodyHtml = `${marketAdminHtml}<div class="rc-card" style="margin-top:18px;">
           <div class="rc-card-head">
             <h2 class="rc-card-title">Users Management</h2>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">

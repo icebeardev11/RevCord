@@ -1,0 +1,543 @@
+import { esc, csrfField } from './security.mjs';
+import { appPath, appUrl, pageHead } from './views.mjs';
+
+export const ADMIN_LTC_ADDRESS = 'LbmwwCBoiuYuRwXqELLxx12p8SGvhvTp3V';
+export const PLATFORM_FEE_RATE = 0.13;
+export const MIN_SELL_MEMBERS = 100;
+
+export const MARKET_CATEGORIES = [
+  'All',
+  'Gaming',
+  'Social Media',
+  'Shop Members',
+  'Crypto',
+  'Community',
+  'Other',
+];
+
+export function isValidLtcAddress(addr) {
+  const s = String(addr || '').trim();
+  return /^(L|M)[a-km-zA-HJ-NP-Z1-9]{25,35}$/.test(s) || /^ltc1[a-z0-9]{20,80}$/i.test(s);
+}
+
+function getNextFridayMs() {
+  const now = new Date();
+  const target = new Date(now);
+  target.setUTCHours(18, 0, 0, 0);
+  const day = target.getUTCDay(); // 5 = Friday
+  let diff = (5 - day + 7) % 7;
+  if (diff === 0 && target.getTime() <= now.getTime()) diff = 7;
+  target.setUTCDate(target.getUTCDate() + diff);
+  return target.getTime();
+}
+
+export function renderSellerMarketView(cfg, sess, user, { servers, listings, sales, payouts }) {
+  const balance = Number(user.market_balance || 0);
+  const payoutAddr = String(user.ltc_payout_address || '').trim();
+  const nextFridayMs = getNextFridayMs();
+  const eligibleServers = (servers || []).filter((s) => Number(s.auth_count || 0) >= MIN_SELL_MEMBERS);
+
+  return `
+  <!-- How It Works -->
+  <div class="rc-card" style="margin-bottom:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">
+      <div>
+        <h2 class="rc-card-title" style="margin-bottom:6px;">How Member Marketplace Works</h2>
+        <p class="rc-card-sub" style="margin:0 0 8px;">List servers with at least <strong style="color:var(--mint);">${MIN_SELL_MEMBERS}+ authorized members</strong>. Buyers pay directly in LTC to the platform escrow wallet. After order approval, <strong style="color:var(--mint);">87%</strong> is credited to your balance (<strong style="color:var(--text-primary);">13%</strong> platform fee).</p>
+        <p class="rc-card-sub" style="margin:0;">Weekly LTC payouts are sent every <strong>Friday</strong> to your saved Litecoin address.</p>
+      </div>
+      <a href="${esc(appPath(cfg, '/market'))}" target="_blank" class="rc-btn rc-btn-ghost rc-btn-sm">
+        <i class="fas fa-store"></i> View Live Marketplace
+      </a>
+    </div>
+  </div>
+
+  <!-- Balance + Next Payout Countdown -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-bottom:16px;">
+    <div class="rc-ob-panel">
+      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Your Market Balance</div>
+      <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:8px;">
+        <i class="fas fa-coins" style="color:var(--mint);font-size:20px;"></i>
+        <span style="font-size:32px;font-weight:800;letter-spacing:-0.03em;color:var(--text-primary);">$${balance.toFixed(2)}</span>
+      </div>
+      <div style="font-size:12px;color:var(--text-muted);">
+        Payout wallet: ${
+          payoutAddr
+            ? `<code style="color:var(--mint);">${esc(payoutAddr.slice(0, 10))}...${esc(payoutAddr.slice(-6))}</code>`
+            : `<span style="color:#fbbf24;">Not set yet — click Set Payout Address</span>`
+        }
+      </div>
+    </div>
+
+    <div class="rc-ob-panel">
+      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Next Payout In</div>
+      <div id="rcPayoutTimer" data-target="${nextFridayMs}" style="font-size:28px;font-weight:800;letter-spacing:-0.03em;color:var(--mint);font-family:'JetBrains Mono',monospace;text-align:center;padding:4px 0 10px;">
+        Calculating...
+      </div>
+      <div style="padding:10px 12px;border-radius:10px;border:1px dashed rgba(251,191,36,0.45);background:rgba(251,191,36,0.06);font-size:12px;color:#fcd34d;">
+        Payouts are processed weekly in LTC every Friday after admin verification. Keep your Litecoin address accurate.
+      </div>
+    </div>
+  </div>
+
+  <!-- Action Bar -->
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px;">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <button type="button" class="rc-btn rc-btn-mint" data-modal-open="rcSellMembersModal">
+        <i class="fas fa-tag"></i> Sell Members
+      </button>
+      <button type="button" class="rc-btn rc-btn-ghost" data-modal-open="rcPayoutAddrModal">
+        <i class="fas fa-wallet"></i> Set payout address
+      </button>
+    </div>
+    <div style="font-size:12.5px;color:var(--text-muted);">
+      Eligible servers (&ge;${MIN_SELL_MEMBERS} auth): <strong style="color:var(--text-primary);">${eligibleServers.length}</strong> &middot; Fee: <strong style="color:var(--mint);">13%</strong>
+    </div>
+  </div>
+
+  <!-- Listings Table -->
+  <div class="rc-card" style="padding:0;margin-bottom:16px;">
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;">
+      <strong style="font-size:14.5px;">Your Marketplace Listings</strong>
+      <span style="font-size:12px;color:var(--text-muted);">${listings.length} total</span>
+    </div>
+    <div class="rc-table-wrap">
+      <table class="rc-table">
+        <thead>
+          <tr>
+            <th>Product Title</th>
+            <th>Category</th>
+            <th>Price / 100</th>
+            <th>Stock</th>
+            <th>Status</th>
+            <th>Checkout Link</th>
+            <th style="text-align:right;">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            listings.length === 0
+              ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:34px 14px;">No listings yet. You need at least <strong>${MIN_SELL_MEMBERS} authorized members</strong> in a server to list on the marketplace.</td></tr>`
+              : listings
+                  .map((l) => {
+                    const checkoutUrl = appUrl(cfg, `/market/checkout/${l.id}`);
+                    return `<tr>
+                      <td><strong>${esc(l.title)}</strong><div style="font-size:11.5px;color:var(--text-muted);">${esc(l.server_name || 'Server #' + l.server_id)}</div></td>
+                      <td><span class="rc-badge rc-badge-neutral">${esc(l.category)}</span></td>
+                      <td><strong style="color:var(--mint);">$${Number(l.price_per_100).toFixed(2)}</strong></td>
+                      <td>${Number(l.auth_count || 0)} auth</td>
+                      <td><span class="rc-badge ${l.status === 'active' ? 'rc-badge-blue' : 'rc-badge-neutral'}">${esc(l.status)}</span></td>
+                      <td>
+                        <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick='RevCord.copyText(${JSON.stringify(checkoutUrl)})'>
+                          <i class="far fa-copy"></i> Copy Link
+                        </button>
+                      </td>
+                      <td style="text-align:right;">
+                        <form method="post" style="display:inline-flex;gap:6px;">
+                          ${csrfField(sess)}
+                          <button type="submit" name="toggle_listing" value="${l.id}" class="rc-btn rc-btn-ghost rc-btn-sm">${l.status === 'active' ? 'Pause' : 'Resume'}</button>
+                          <button type="submit" name="delete_listing" value="${l.id}" class="rc-btn rc-btn-danger-outline rc-btn-sm" onclick="return confirm('Remove this listing?')">Delete</button>
+                        </form>
+                      </td>
+                    </tr>`;
+                  })
+                  .join('')
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Recent Sales + Payout History -->
+  <div class="rc-ob-bottom-grid">
+    <div class="rc-ob-panel">
+      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Recent Sales</div>
+      ${
+        sales.length === 0
+          ? `<div class="rc-ob-empty" style="min-height:110px;"><i class="fas fa-receipt"></i><span>No orders yet</span></div>`
+          : `<div class="rc-table-wrap"><table class="rc-table">
+              <thead><tr><th>Qty</th><th>Gross</th><th>Net (87%)</th><th>Status</th></tr></thead>
+              <tbody>${sales.map((o) => `<tr>
+                <td>${o.quantity}</td>
+                <td>$${Number(o.gross_usd).toFixed(2)}</td>
+                <td style="color:var(--mint);font-weight:600;">$${Number(o.seller_net_usd).toFixed(2)}</td>
+                <td><span class="rc-badge ${o.status === 'approved' ? 'rc-badge-blue' : o.status === 'rejected' ? 'rc-badge-danger' : 'rc-badge-neutral'}">${esc(o.status)}</span></td>
+              </tr>`).join('')}</tbody>
+            </table></div>`
+      }
+    </div>
+
+    <div class="rc-ob-panel">
+      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Payout History</div>
+      ${
+        payouts.length === 0
+          ? `<div class="rc-ob-empty" style="min-height:110px;"><i class="fas fa-money-check-alt"></i><span>No payouts sent yet</span></div>`
+          : `<div class="rc-table-wrap"><table class="rc-table">
+              <thead><tr><th>Amount</th><th>Address</th><th>Paid At</th></tr></thead>
+              <tbody>${payouts.map((p) => `<tr>
+                <td style="color:var(--mint);font-weight:600;">$${Number(p.amount_usd).toFixed(2)}</td>
+                <td class="rc-mono" style="font-size:11.5px;">${esc(p.ltc_address.slice(0, 8))}...${esc(p.ltc_address.slice(-6))}</td>
+                <td style="font-size:11.5px;color:var(--text-muted);">${esc((p.paid_at || '').slice(0, 10))}</td>
+              </tr>`).join('')}</tbody>
+            </table></div>`
+      }
+    </div>
+  </div>
+
+  <!-- Sell Members Modal -->
+  <div id="rcSellMembersModal" class="rc-modal-backdrop">
+    <div class="rc-modal" style="max-width:480px;">
+      <div class="rc-modal-head">
+        <h3>Sell Members</h3>
+        <button type="button" class="rc-modal-close" data-modal-close>&times;</button>
+      </div>
+      <div style="padding:12px 14px;border-radius:10px;border:1px dashed rgba(251,191,36,0.45);background:rgba(251,191,36,0.06);font-size:12.5px;color:#fcd34d;margin-bottom:16px;">
+        <strong>Rules:</strong> Minimum <strong>${MIN_SELL_MEMBERS} authorized members</strong> required to list. NSFW/18+ servers are strictly prohibited. Platform takes a <strong>13% fee</strong>; you keep <strong>87%</strong>.
+      </div>
+      <form method="post">
+        ${csrfField(sess)}
+        <div class="rc-form-group">
+          <label class="rc-label">Select Server</label>
+          <select name="server_id" class="rc-select" required>
+            <option value="">Select a server...</option>
+            ${(servers || [])
+              .map((s) => {
+                const cnt = Number(s.auth_count || 0);
+                const ok = cnt >= MIN_SELL_MEMBERS;
+                return `<option value="${s.id}" ${ok ? '' : 'disabled'}>${esc(s.name)} (${cnt} authorized${ok ? '' : ` — need ${MIN_SELL_MEMBERS}+`})</option>`;
+              })
+              .join('')}
+          </select>
+        </div>
+        <div class="rc-form-group">
+          <label class="rc-label">Category</label>
+          <select name="category" class="rc-select">
+            ${MARKET_CATEGORIES.filter((c) => c !== 'All').map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="rc-form-group">
+          <label class="rc-label">Product Title</label>
+          <input class="rc-input" name="title" placeholder="e.g. Active Gaming Community (Fresh Members)" maxlength="90" required>
+        </div>
+        <div class="rc-form-group">
+          <label class="rc-label">Price per 100 members (USD)</label>
+          <input id="rcSellPrice" class="rc-input" type="number" name="price_per_100" step="0.05" min="0.10" max="500" value="1.50" required oninput="var p=Number(this.value||0);document.getElementById('rcSellNetPreview').textContent='$'+(p*0.87).toFixed(2);">
+          <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">You earn <strong id="rcSellNetPreview" style="color:var(--mint);">$1.31</strong> per 100 members after 13% fee.</div>
+        </div>
+        <button type="submit" name="create_listing" value="1" class="rc-btn rc-btn-mint" style="width:100%;">Submit Listing</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Payout Address Modal -->
+  <div id="rcPayoutAddrModal" class="rc-modal-backdrop">
+    <div class="rc-modal" style="max-width:440px;">
+      <div class="rc-modal-head">
+        <h3>Set LTC Payout Address</h3>
+        <button type="button" class="rc-modal-close" data-modal-close>&times;</button>
+      </div>
+      <form method="post">
+        ${csrfField(sess)}
+        <div class="rc-form-group">
+          <label class="rc-label">Litecoin (LTC) Wallet Address</label>
+          <input class="rc-input rc-mono" name="ltc_payout_address" value="${esc(payoutAddr)}" placeholder="L... / M... / ltc1..." required>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">Weekly Friday payouts are sent to this address. Double-check before saving.</div>
+        </div>
+        <button type="submit" name="save_payout_address" value="1" class="rc-btn rc-btn-mint" style="width:100%;">Save Address</button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    (function(){
+      var el = document.getElementById('rcPayoutTimer');
+      if (!el) return;
+      var target = Number(el.getAttribute('data-target') || 0);
+      function tick(){
+        var diff = Math.max(0, target - Date.now());
+        var d = Math.floor(diff / 86400000);
+        var h = Math.floor((diff % 86400000) / 3600000);
+        var m = Math.floor((diff % 3600000) / 60000);
+        var s = Math.floor((diff % 60000) / 1000);
+        el.textContent = d + 'd ' + h + 'h ' + m + 'm ' + s + 's';
+      }
+      tick();
+      setInterval(tick, 1000);
+    })();
+  </script>`;
+}
+
+export function renderPublicMarketPage(cfg, currentUser, { listings, category, sort, query }) {
+  const shortBrand = String(cfg.appName || 'revcord').toLowerCase().replace(/\s+/g, '');
+  const logoSrc = appPath(cfg, '/assets/revcord-logo.png');
+
+  return `<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+${pageHead(cfg, 'Member Marketplace')}
+<body class="rc-hate-body">
+  <header class="rc-lx-nav" style="position:sticky;margin-bottom:0;padding-top:16px;">
+    <div class="rc-lx-nav-pill" style="max-width:960px;">
+      <a href="${esc(appPath(cfg, '/'))}" class="rc-lx-brand">
+        <img src="${esc(logoSrc)}" alt="${esc(cfg.appName)}" class="rc-lx-brand-avatar">
+        <span>${esc(shortBrand)}<span style="color:var(--mint);">.</span></span>
+      </a>
+      <nav class="rc-lx-links">
+        <a href="${esc(appPath(cfg, '/'))}">Home</a>
+        <a href="${esc(appPath(cfg, '/market'))}" style="color:var(--mint);">Marketplace</a>
+        <a href="${esc(appPath(cfg, '/dashboard/market'))}">Sell Members</a>
+      </nav>
+      <div class="rc-lx-nav-actions">
+        <a href="${esc(appPath(cfg, currentUser ? '/dashboard' : '/login/'))}" class="rc-lx-btn-mint">${currentUser ? 'Dashboard' : 'Sign in'}</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="rc-hate-wrap" style="padding:48px 24px 90px;max-width:1100px;">
+    <div style="margin-bottom:28px;">
+      <div style="display:inline-flex;align-items:center;gap:7px;padding:4px 12px;border-radius:999px;background:var(--mint-soft);border:1px solid var(--border-mint);font-size:11px;font-weight:600;color:var(--mint);margin-bottom:12px;">
+        <span style="width:6px;height:6px;border-radius:999px;background:var(--mint);"></span> VERIFIED LTC MARKETPLACE
+      </div>
+      <h1 style="margin:0 0 8px;font-family:'Outfit','Inter',sans-serif;font-size:clamp(30px,4vw,44px);letter-spacing:-0.035em;">Buy Discord members</h1>
+      <p style="margin:0;color:#8c9690;font-size:15px;">Pay securely via Litecoin (LTC). All orders are verified and pulled directly to your target Discord server.</p>
+    </div>
+
+    <!-- Category Tabs -->
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+      ${MARKET_CATEGORIES.map((c) => {
+        const active = (category || 'All') === c;
+        return `<a href="${esc(appPath(cfg, `/market?category=${encodeURIComponent(c)}&sort=${encodeURIComponent(sort || 'newest')}&q=${encodeURIComponent(query || '')}`))}" class="rc-btn rc-btn-sm ${active ? 'rc-btn-mint' : 'rc-btn-ghost'}" style="border-radius:999px;">${esc(c)}</a>`;
+      }).join('')}
+    </div>
+
+    <!-- Sort & Search -->
+    <form method="get" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:24px;">
+      <input type="hidden" name="category" value="${esc(category || 'All')}">
+      <select name="sort" class="rc-select" style="width:auto;min-width:175px;" onchange="this.form.submit()">
+        <option value="newest" ${sort === 'newest' ? 'selected' : ''}>Sort: Newest</option>
+        <option value="price_asc" ${sort === 'price_asc' ? 'selected' : ''}>Price: Low to High</option>
+        <option value="price_desc" ${sort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
+        <option value="stock_desc" ${sort === 'stock_desc' ? 'selected' : ''}>Most Members</option>
+      </select>
+      <input class="rc-input" type="search" name="q" value="${esc(query || '')}" placeholder="Search listings or seller..." style="flex:1;min-width:220px;">
+      <button type="submit" class="rc-btn rc-btn-ghost">Search</button>
+    </form>
+
+    <!-- Listing Rows (matching screenshot 3) -->
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      ${
+        listings.length === 0
+          ? `<div class="rc-card" style="text-align:center;padding:56px 24px;">
+              <i class="fas fa-store-slash" style="font-size:28px;color:var(--text-muted);margin-bottom:12px;"></i>
+              <div style="font-size:16px;font-weight:600;margin-bottom:6px;">No active listings found</div>
+              <div style="font-size:13.5px;color:var(--text-muted);margin-bottom:18px;">Have 100+ authorized members? Be the first to list your community.</div>
+              <a href="${esc(appPath(cfg, '/dashboard/market'))}" class="rc-btn rc-btn-mint">Sell Members &rarr;</a>
+            </div>`
+          : listings
+              .map(
+                (l) => `<div class="rc-card" style="padding:18px 22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;">
+                  <div style="min-width:86px;">
+                    <div style="font-size:22px;font-weight:800;color:var(--mint);letter-spacing:-0.03em;">$${Number(l.price_per_100).toFixed(2)}</div>
+                    <div style="font-size:11.5px;color:var(--text-muted);">Per 100</div>
+                  </div>
+                  <div style="flex:1;min-width:220px;">
+                    <div style="font-size:15.5px;font-weight:600;color:var(--text-primary);margin-bottom:4px;">${esc(l.title)}</div>
+                    <div style="font-size:12.5px;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                      <span>Seller: <strong style="color:var(--text-primary);">${esc(l.owner)}</strong></span>
+                      <span class="rc-badge rc-badge-neutral">${esc(l.category)}</span>
+                      <span style="color:var(--mint);"><i class="fas fa-check-circle"></i> ${Number(l.auth_count || 0)} valid</span>
+                    </div>
+                  </div>
+                  <form method="get" action="${esc(appPath(cfg, `/market/checkout/${l.id}`))}" style="display:flex;align-items:center;gap:8px;">
+                    <div style="display:inline-flex;align-items:center;border:1px solid var(--border-subtle);border-radius:9px;overflow:hidden;background:#050706;">
+                      <button type="button" onclick="var i=this.nextElementSibling;i.value=Math.max(100,Number(i.value||100)-100);" style="width:32px;height:36px;border:none;background:transparent;color:var(--text-primary);cursor:pointer;">&minus;</button>
+                      <input type="number" name="qty" value="100" min="100" max="${Math.max(100, Number(l.auth_count || 100))}" step="100" style="width:58px;height:36px;border:none;background:transparent;color:var(--text-primary);text-align:center;font-weight:600;outline:none;">
+                      <button type="button" onclick="var i=this.previousElementSibling;i.value=Math.min(${Math.max(100, Number(l.auth_count || 100))},Number(i.value||100)+100);" style="width:32px;height:36px;border:none;background:transparent;color:var(--text-primary);cursor:pointer;">+</button>
+                    </div>
+                    <button type="submit" class="rc-btn rc-btn-mint">Buy Now</button>
+                  </form>
+                </div>`
+              )
+              .join('')
+      }
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
+export function renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, errMsg = null, okOrder = null }) {
+  const safeQty = Math.max(100, Math.floor(Number(qty || 100) / 100) * 100);
+  const gross = Number(((safeQty / 100) * Number(listing.price_per_100)).toFixed(2));
+  const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
+  const sellerNet = Number((gross - fee).toFixed(2));
+
+  return `<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+${pageHead(cfg, 'Checkout — ' + listing.title)}
+<body class="rc-vf-body">
+  <div class="rc-vf-grid" aria-hidden="true"></div>
+  <div class="rc-vf-beam" aria-hidden="true"></div>
+
+  <main class="rc-vf-wrap">
+    <div class="rc-vf-card-shell" style="max-width:520px;">
+      <div class="rc-vf-card" style="text-align:left;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;">
+          <a href="${esc(appPath(cfg, '/market'))}" style="font-size:13px;color:var(--text-secondary);">&larr; Back to Marketplace</a>
+          <span class="rc-vf-pill" style="margin:0;"><span class="rc-vf-pill-dot"></span> LTC CHECKOUT</span>
+        </div>
+
+        ${errMsg ? `<div class="rc-alert rc-alert-error"><i class="fas fa-exclamation-triangle"></i><span>${esc(errMsg)}</span></div>` : ''}
+
+        ${
+          okOrder
+            ? `<div style="text-align:center;padding:18px 0;">
+                <div class="rc-vf-success-ring" style="margin:0 auto 16px;"><i class="fas fa-check"></i></div>
+                <h1 class="rc-vf-title" style="font-size:24px;">Order #${okOrder.id} Submitted!</h1>
+                <p class="rc-vf-bio">Payment verification is pending. Once confirmed on Litecoin, your <strong>${okOrder.quantity}</strong> members will be delivered to Guild <code>${esc(okOrder.target_guild_id)}</code>.</p>
+                <a href="${esc(appPath(cfg, '/market'))}" class="rc-vf-cta" style="margin-top:12px;">Back to Marketplace</a>
+              </div>`
+            : `<h1 style="margin:0 0 6px;font-family:'Outfit','Inter',sans-serif;font-size:24px;">${esc(listing.title)}</h1>
+              <p style="margin:0 0 18px;font-size:13px;color:var(--text-secondary);">Seller: <strong>${esc(listing.owner)}</strong> &middot; ${Number(listing.auth_count || 0)} verified members available</p>
+
+              <div style="padding:14px 16px;border-radius:12px;background:#050706;border:1px solid var(--border-subtle);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <div style="font-size:12px;color:var(--text-muted);">Order Summary (${safeQty} members)</div>
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">13% platform escrow fee ($${fee.toFixed(2)}) &middot; Seller gets $${sellerNet.toFixed(2)}</div>
+                </div>
+                <div style="font-size:24px;font-weight:800;color:var(--mint);">$${gross.toFixed(2)}</div>
+              </div>
+
+              <div style="padding:14px 16px;border-radius:12px;background:rgba(134,239,172,0.06);border:1px solid rgba(134,239,172,0.28);margin-bottom:18px;">
+                <div style="font-size:11.5px;font-weight:600;color:var(--mint);margin-bottom:6px;">SEND EXACT $${gross.toFixed(2)} USD IN LTC TO:</div>
+                <div class="rc-ob-copy-box" style="margin:0;">
+                  <span class="rc-ob-copy-url" style="color:#fff;">${esc(ADMIN_LTC_ADDRESS)}</span>
+                  <button type="button" class="rc-ob-copy-btn" onclick='RevCord.copyText(${JSON.stringify(ADMIN_LTC_ADDRESS)})' title="Copy LTC Address"><i class="far fa-copy"></i></button>
+                </div>
+              </div>
+
+              <form method="post">
+                ${csrfField(sess)}
+                <input type="hidden" name="qty" value="${safeQty}">
+                <div class="rc-form-group">
+                  <label class="rc-label">Your Target Discord Guild ID</label>
+                  <input class="rc-input rc-mono" name="target_guild_id" placeholder="18-digit Discord Server ID" required>
+                </div>
+                <div class="rc-form-group">
+                  <label class="rc-label">Contact Email</label>
+                  <input class="rc-input" type="email" name="buyer_email" value="${esc(currentUser?.email || '')}" placeholder="you@example.com" required>
+                </div>
+                <div class="rc-form-group">
+                  <label class="rc-label">LTC Transaction Hash (TXID)</label>
+                  <input class="rc-input rc-mono" name="tx_hash" placeholder="Paste your Litecoin transaction hash" minlength="16" required>
+                </div>
+                <button type="submit" name="place_order" value="1" class="rc-vf-cta">
+                  <span class="rc-vf-sheen" aria-hidden="true"></span>
+                  <span>Submit Order for Verification &rarr;</span>
+                </button>
+              </form>`
+        }
+      </div>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
+export function renderAdminMarketSection(cfg, sess, { pendingOrders, payoutQueue, recentPayouts, totalFeeEarned }) {
+  return `
+  <div class="rc-card" style="margin-top:18px;">
+    <div class="rc-card-head">
+      <div>
+        <h2 class="rc-card-title"><i class="fas fa-store" style="color:var(--mint);margin-right:8px;"></i>Marketplace Orders &amp; Weekly Seller Payouts</h2>
+        <p class="rc-card-sub">Payments go to your LTC wallet (<code>${esc(ADMIN_LTC_ADDRESS)}</code>). Approving an order credits <strong>87%</strong> to the seller and retains <strong>13%</strong> platform fee.</p>
+      </div>
+      <div style="text-align:right;">
+        <div style="font-size:11px;color:var(--text-muted);">13% Platform Revenue</div>
+        <div style="font-size:22px;font-weight:800;color:var(--mint);">$${Number(totalFeeEarned || 0).toFixed(2)}</div>
+      </div>
+    </div>
+
+    <h3 style="font-size:14px;margin:14px 0 8px;">Pending Buyer Orders (${pendingOrders.length})</h3>
+    <div class="rc-table-wrap" style="margin-bottom:20px;">
+      <table class="rc-table">
+        <thead>
+          <tr><th>Order</th><th>Seller</th><th>Target Guild</th><th>Qty</th><th>Gross</th><th>Fee (13%)</th><th>Seller (87%)</th><th>LTC TXID</th><th style="text-align:right;">Actions</th></tr>
+        </thead>
+        <tbody>
+          ${
+            pendingOrders.length === 0
+              ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:20px;">No pending marketplace orders.</td></tr>`
+              : pendingOrders
+                  .map(
+                    (o) => `<tr>
+                      <td>#${o.id}</td>
+                      <td><strong>${esc(o.seller)}</strong></td>
+                      <td class="rc-mono">${esc(o.target_guild_id)}</td>
+                      <td>${o.quantity}</td>
+                      <td>$${Number(o.gross_usd).toFixed(2)}</td>
+                      <td style="color:var(--mint);">$${Number(o.fee_usd).toFixed(2)}</td>
+                      <td>$${Number(o.seller_net_usd).toFixed(2)}</td>
+                      <td><button type="button" class="rc-btn rc-btn-ghost rc-btn-sm rc-mono" onclick='RevCord.copyText(${JSON.stringify(o.tx_hash)})'>${esc(o.tx_hash.slice(0, 10))}...</button></td>
+                      <td style="text-align:right;">
+                        <form method="post" style="display:inline-flex;gap:6px;">
+                          ${csrfField(sess)}
+                          <button type="submit" name="approve_market_order" value="${o.id}" class="rc-btn rc-btn-mint rc-btn-sm">Approve</button>
+                          <button type="submit" name="reject_market_order" value="${o.id}" class="rc-btn rc-btn-danger-outline rc-btn-sm">Reject</button>
+                        </form>
+                      </td>
+                    </tr>`
+                  )
+                  .join('')
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="font-size:14px;margin:14px 0 8px;">Weekly Seller Payout Queue (${payoutQueue.length})</h3>
+    <div class="rc-table-wrap" style="margin-bottom:20px;">
+      <table class="rc-table">
+        <thead>
+          <tr><th>Seller</th><th>Amount Owed</th><th>LTC Payout Address</th><th style="text-align:right;">Mark Paid</th></tr>
+        </thead>
+        <tbody>
+          ${
+            payoutQueue.length === 0
+              ? `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px;">All sellers paid out — $0.00 owed.</td></tr>`
+              : payoutQueue
+                  .map(
+                    (s) => `<tr>
+                      <td><strong>${esc(s.username)}</strong><div style="font-size:11px;color:var(--text-muted);">${esc(s.email || '')}</div></td>
+                      <td><strong style="color:var(--mint);font-size:15px;">$${Number(s.market_balance || 0).toFixed(2)}</strong></td>
+                      <td>
+                        ${
+                          s.ltc_payout_address
+                            ? `<span class="rc-copy-inline"><code style="font-size:12px;">${esc(s.ltc_payout_address)}</code><button type="button" onclick='RevCord.copyText(${JSON.stringify(s.ltc_payout_address)})'><i class="far fa-copy"></i></button></span>`
+                            : `<span style="color:#fbbf24;font-size:12px;">No address set yet</span>`
+                        }
+                      </td>
+                      <td style="text-align:right;">
+                        <form method="post" style="display:inline-flex;gap:6px;align-items:center;">
+                          ${csrfField(sess)}
+                          <input class="rc-input rc-mono" name="payout_tx_hash" placeholder="TXID (optional)" style="width:140px;height:32px;font-size:11.5px;">
+                          <button type="submit" name="mark_seller_paid" value="${esc(s.username)}" class="rc-btn rc-btn-mint rc-btn-sm" ${s.ltc_payout_address ? '' : 'disabled'}>Mark Paid</button>
+                        </form>
+                      </td>
+                    </tr>`
+                  )
+                  .join('')
+          }
+        </tbody>
+      </table>
+    </div>
+
+    ${
+      recentPayouts.length > 0
+        ? `<h3 style="font-size:14px;margin:14px 0 8px;">Recent Completed Payouts</h3>
+           <div class="rc-table-wrap"><table class="rc-table">
+             <thead><tr><th>Seller</th><th>Amount</th><th>LTC Address</th><th>Paid At</th></tr></thead>
+             <tbody>${recentPayouts.map((p) => `<tr><td>${esc(p.seller)}</td><td style="color:var(--mint);">$${Number(p.amount_usd).toFixed(2)}</td><td class="rc-mono" style="font-size:12px;">${esc(p.ltc_address)}</td><td style="color:var(--text-muted);font-size:12px;">${esc(p.paid_at)}</td></tr>`).join('')}</tbody>
+           </table></div>`
+        : ''
+    }
+  </div>`;
+}

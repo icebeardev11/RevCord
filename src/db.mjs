@@ -17,7 +17,10 @@ const SERIAL_INSERT_TABLES = new Set([
   'password_resets',
   'team_members',
   'backups',
-  'magic_links'
+  'magic_links',
+  'market_listings',
+  'market_orders',
+  'market_payouts'
 ]);
 
 const USER_EXTRA_COLS = [
@@ -27,7 +30,9 @@ const USER_EXTRA_COLS = [
   ['recovery_key', 'TEXT DEFAULT NULL'],
   ['notify_account', 'INTEGER NOT NULL DEFAULT 1'],
   ['notify_verify', 'INTEGER NOT NULL DEFAULT 1'],
-  ['notify_security', 'INTEGER NOT NULL DEFAULT 1']
+  ['notify_security', 'INTEGER NOT NULL DEFAULT 1'],
+  ['market_balance', 'DOUBLE PRECISION NOT NULL DEFAULT 0'],
+  ['ltc_payout_address', 'TEXT DEFAULT NULL']
 ];
 
 const SERVER_EXTRA_COLS = [
@@ -299,6 +304,50 @@ function buildSchemaSql(isPg) {
       used INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
+
+    CREATE TABLE IF NOT EXISTS market_listings (
+      id ${pk},
+      owner TEXT NOT NULL,
+      server_id INTEGER NOT NULL,
+      guildid TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Gaming',
+      price_per_100 DOUBLE PRECISION NOT NULL,
+      min_qty INTEGER NOT NULL DEFAULT 100,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_listings_owner ON market_listings(owner);
+    CREATE INDEX IF NOT EXISTS idx_market_listings_status ON market_listings(status);
+
+    CREATE TABLE IF NOT EXISTS market_orders (
+      id ${pk},
+      listing_id INTEGER NOT NULL,
+      seller TEXT NOT NULL,
+      buyer TEXT DEFAULT NULL,
+      buyer_email TEXT DEFAULT NULL,
+      target_guild_id TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      gross_usd DOUBLE PRECISION NOT NULL,
+      fee_usd DOUBLE PRECISION NOT NULL,
+      seller_net_usd DOUBLE PRECISION NOT NULL,
+      tx_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT (${nowUtc}),
+      approved_at TEXT DEFAULT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_orders_status ON market_orders(status);
+    CREATE INDEX IF NOT EXISTS idx_market_orders_seller ON market_orders(seller);
+
+    CREATE TABLE IF NOT EXISTS market_payouts (
+      id ${pk},
+      seller TEXT NOT NULL,
+      ltc_address TEXT NOT NULL,
+      amount_usd DOUBLE PRECISION NOT NULL,
+      tx_hash TEXT DEFAULT NULL,
+      paid_at TEXT NOT NULL DEFAULT (${nowUtc})
+    );
+    CREATE INDEX IF NOT EXISTS idx_market_payouts_seller ON market_payouts(seller);
   `;
 }
 
@@ -448,10 +497,17 @@ function normalizePgConnectionString(rawUrl) {
       to_regclass('public.backups') AS has_backups,
       to_regclass('public.team_members') AS has_teams,
       to_regclass('public.magic_links') AS has_magic,
+      to_regclass('public.market_listings') AS has_market_listings,
+      to_regclass('public.market_orders') AS has_market_orders,
+      to_regclass('public.market_payouts') AS has_market_payouts,
       EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'apple_id'
       ) AS has_user_oauth,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'ltc_payout_address'
+      ) AS has_user_market,
       EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name = 'servers' AND column_name = 'auto_backup_enabled'
@@ -461,7 +517,7 @@ function normalizePgConnectionString(rawUrl) {
         WHERE table_schema = 'public' AND table_name = 'blacklist' AND column_name = 'country'
       ) AS has_bl_cols
   `);
-  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_magic && check.rows[0]?.has_user_oauth && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols);
+  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_magic && check.rows[0]?.has_market_listings && check.rows[0]?.has_market_orders && check.rows[0]?.has_market_payouts && check.rows[0]?.has_user_oauth && check.rows[0]?.has_user_market && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols);
   if (!schemaOk) {
     const client = await pool.connect();
     try {

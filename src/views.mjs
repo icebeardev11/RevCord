@@ -494,6 +494,7 @@ export function renderAppShell(cfg, user, servers, activeServer, flashes, title,
     backups: 'fa-database',
     logs: 'fa-file-alt',
     blacklist: 'fa-ban',
+    market: 'fa-tag',
     teams: 'fa-users-cog',
     settings: 'fa-cog',
     developers: 'fa-code',
@@ -557,6 +558,7 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
       </div>
 
       <a class="rc-nav-link ${activeKey === 'bots' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/bots'))}"><i class="fas fa-robot rc-nav-ico"></i><span class="rc-hide-collapsed">Bots</span></a>
+      <a class="rc-nav-link ${activeKey === 'market' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/market'))}"><i class="fas fa-tag rc-nav-ico"></i><span class="rc-hide-collapsed">Sell Members</span></a>
       <a class="rc-nav-link ${activeKey === 'backups' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/backups'))}"><i class="fas fa-database rc-nav-ico"></i><span class="rc-hide-collapsed">Backups</span></a>
 
       <div class="rc-nav-group-label rc-hide-collapsed">Security</div>
@@ -566,6 +568,7 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
 
       <div class="rc-nav-group-label rc-hide-collapsed">Resources</div>
       <a class="rc-nav-link ${activeKey === 'logs' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/logs'))}"><i class="fas fa-chart-bar rc-nav-ico"></i><span class="rc-hide-collapsed">Logs &amp; Activity</span></a>
+      <a class="rc-nav-link" href="${esc(appPath(cfg, '/market'))}"><i class="fas fa-store rc-nav-ico"></i><span class="rc-hide-collapsed">Marketplace</span></a>
       <a class="rc-nav-link ${activeKey === 'developers' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/developers'))}"><i class="fas fa-code rc-nav-ico"></i><span class="rc-hide-collapsed">Developers</span></a>
       ${isAdmin ? `<a class="rc-nav-link ${activeKey === 'admin' ? 'active' : ''}" href="${esc(appPath(cfg, '/admin/'))}"><i class="fas fa-user-shield rc-nav-ico"></i><span class="rc-hide-collapsed">Admin Panel</span></a>` : ''}
     </nav>
