@@ -295,6 +295,55 @@ export async function sendChannelMessage(botToken, channelId, payload) {
   }
 }
 
+export async function fetchBotProfile(botToken) {
+  if (!botToken) return null;
+  try {
+    const res = await fetch(`${DISCORD_API}/users/@me`, {
+      headers: { Authorization: `Bot ${botToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const u = await res.json().catch(() => null);
+    if (!u?.id) return null;
+    const avatarUrl = u.avatar
+      ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=256`
+      : null;
+    return {
+      id: u.id,
+      username: u.username || 'RevCord',
+      avatarUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function sendWebhookMessage(webhookUrl, payload) {
+  if (!webhookUrl) return { ok: false, error: 'Missing webhook URL.' };
+  try {
+    const sep = webhookUrl.includes('?') ? '&' : '?';
+    const targetUrl = `${webhookUrl}${sep}with_components=true`;
+    const res = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (res.status === 204 || res.ok) {
+      const body = res.status === 204 ? null : await res.json().catch(() => null);
+      return { ok: true, messageId: body?.id || null };
+    }
+    const body = await res.json().catch(() => null);
+    let detail = body?.message || `Discord Webhook HTTP ${res.status}`;
+    if (body?.errors && typeof body.errors === 'object') {
+      detail += ` (${JSON.stringify(body.errors).slice(0, 180)})`;
+    }
+    return { ok: false, error: detail };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Webhook network error' };
+  }
+}
+
 export async function createChannelWebhook(botToken, channelId, name = 'RevCord Logs') {
   if (!botToken || !channelId || !/^\d{17,20}$/.test(String(channelId))) {
     return { ok: false, error: 'Invalid bot token or Discord channel ID.' };

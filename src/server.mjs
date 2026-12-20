@@ -88,6 +88,8 @@ import {
   fetchGuildRoles,
   fetchGuildChannels,
   sendChannelMessage,
+  sendWebhookMessage,
+  fetchBotProfile,
   createChannelWebhook,
   addUserToGuild,
   pullServerMembers,
@@ -2309,29 +2311,86 @@ export async function handleWebRequest(req, res) {
                 : (reqHost ? `${reqProto}://${reqHost}` : cfg.appUrl.replace(/\/+$/, ''));
               const vLink = `${publicOrigin}${appPath(cfg, `/v/${encodeURIComponent(srv.name)}`)}`;
               const colorInt = Number.parseInt(pCol.slice(1), 16) || 0x86efac;
-              const embedTitle = `${cEmoji && !cEmoji.startsWith('<') ? `${cEmoji} ` : ''}${pTitle}`.slice(0, 256);
-              const payload = {
-                embeds: [{
-                  title: embedTitle,
-                  description: pDesc,
-                  color: colorInt,
-                  footer: { text: `${cfg.appName} Verification` },
-                }],
-              };
+              const displayEmoji = cEmoji && !cEmoji.startsWith('<') ? `${cEmoji} ` : '';
+              const btnLabel = String(srv.button_text || 'Verify with Discord').slice(0, 80);
+
+              // Fetch live bot profile so webhook posts with bot username & avatar
+              const botProfile = await fetchBotProfile(botCfg.botToken);
+              const thumbUrl = (srv.pic && isValidHttpUrl(srv.pic) ? srv.pic : null) || botProfile?.avatarUrl || null;
+
+              // Discord Components V2 container (no legacy embeds)
+              const headerBlock = thumbUrl
+                ? {
+                    type: 9, // Section
+                    components: [{
+                      type: 10, // Text Display
+                      content: `## ${displayEmoji}${pTitle}\n${pDesc}`,
+                    }],
+                    accessory: {
+                      type: 11, // Thumbnail
+                      media: { url: thumbUrl },
+                    },
+                  }
+                : {
+                    type: 10, // Text Display
+                    content: `## ${displayEmoji}${pTitle}\n${pDesc}`,
+                  };
+
+              const containerComponents = [
+                headerBlock,
+                { type: 14, divider: true, spacing: 1 }, // Separator
+              ];
+
               if (isValidHttpUrl(vLink)) {
-                payload.components = [{
-                  type: 1,
+                containerComponents.push({
+                  type: 1, // Action Row
                   components: [{
-                    type: 2,
-                    style: 5,
-                    label: String(srv.button_text || 'Verify').slice(0, 80),
+                    type: 2, // Button
+                    style: 5, // Link Button
+                    label: btnLabel,
                     url: vLink,
                   }],
-                }];
+                });
               }
-              const sent = await sendChannelMessage(botCfg.botToken, chId, payload);
-              if (sent.ok) flash(sess, 'success', `Verification embed posted to channel! (${vLink})`);
-              else flash(sess, 'error', `Could not post embed: ${sent.error}`);
+
+              containerComponents.push({
+                type: 10, // Text Display (footer subtext)
+                content: `-# Secured by ${cfg.appName} • Encrypted OAuth2 Verification`,
+              });
+
+              const cv2Payload = {
+                flags: 32768, // IS_COMPONENTS_V2 (1 << 15)
+                components: [{
+                  type: 17, // Container
+                  accent_color: colorInt,
+                  components: containerComponents,
+                }],
+              };
+
+              // Prefer webhook with bot profile (name + avatar) & `?with_components=true`
+              let sent = { ok: false, error: '' };
+              let via = 'webhook';
+              const whRes = await createChannelWebhook(
+                botCfg.botToken,
+                chId,
+                botProfile?.username || `${cfg.appName} Verification`
+              );
+              if (whRes.ok && whRes.url) {
+                const whPayload = {
+                  ...cv2Payload,
+                  ...(botProfile?.username ? { username: botProfile.username } : {}),
+                  ...(botProfile?.avatarUrl ? { avatar_url: botProfile.avatarUrl } : {}),
+                };
+                sent = await sendWebhookMessage(whRes.url, whPayload);
+              }
+              // Fallback to direct bot channel message if Manage Webhooks is unavailable
+              if (!sent.ok) {
+                via = 'bot message';
+                sent = await sendChannelMessage(botCfg.botToken, chId, cv2Payload);
+              }
+
+              if (sent.ok) flash(sess, 'success', `Verification CV2 panel posted via ${via}! (${vLink})`);
+              else flash(sess, 'error', `Could not post CV2 panel: ${sent.error}`);
             }
           } else if ('connect_webhook_channel' in body) {
             const botCfg = await resolveServerBotConfig(db, cfg, srv);
