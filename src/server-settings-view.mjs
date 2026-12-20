@@ -395,7 +395,7 @@ export function renderServerSettingsView(
             <div class="rc-form-group">
               <label class="rc-label">Embed Accent Color &amp; Emoji</label>
               <div style="display:flex;gap:10px;">
-                <input class="rc-input" type="color" name="verify_panel_color" value="${esc(server.verify_panel_color || '#4f46e5')}" style="width:74px;padding:4px;">
+                <input class="rc-input" type="color" name="verify_panel_color" value="${esc(server.verify_panel_color || '#86efac')}" style="width:74px;padding:4px;">
                 <input class="rc-input" name="custom_emoji" value="${esc(server.custom_emoji || '🛡️')}" placeholder="🛡️">
               </div>
             </div>

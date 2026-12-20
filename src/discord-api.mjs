@@ -281,7 +281,13 @@ export async function sendChannelMessage(botToken, channelId, payload) {
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
-      return { ok: false, error: body?.message || `Discord HTTP ${res.status}` };
+      let detail = body?.message || `Discord HTTP ${res.status}`;
+      if (res.status === 403) {
+        detail += ' — Give the bot "View Channel", "Send Messages", and "Embed Links" permissions in that channel.';
+      } else if (body?.errors && typeof body.errors === 'object') {
+        detail += ` (${JSON.stringify(body.errors).slice(0, 180)})`;
+      }
+      return { ok: false, error: detail };
     }
     return { ok: true, messageId: body?.id || null };
   } catch (err) {

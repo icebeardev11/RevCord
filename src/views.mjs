@@ -330,62 +330,154 @@ export function renderVerifyPage(
     ? `<meta http-equiv="refresh" content="3;url=${esc(redirectUrl)}">`
     : '';
   const picSrc = serverPic && serverPic.startsWith('/') ? appPath(cfg, serverPic) : (serverPic || appPath(cfg, '/assets/default-avatar.svg'));
-  const btnBg = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || '')) ? accentColor : '#5865f2';
+  const hasCustomAccent = /^#[0-9a-fA-F]{6}$/.test(String(accentColor || '')) && !/^#(4f46e5|5865f2|6366f1)$/i.test(String(accentColor || ''));
+  const btnBg = hasCustomAccent ? accentColor : '#86efac';
+  const btnTextColor = hasCustomAccent ? '#ffffff' : '#03150d';
   const btnLabel = buttonText || 'Verify with Discord';
   const safeBanner = bannerUrl && isValidHttpUrl(bannerUrl) ? bannerUrl : '';
   const bodyBgStyle = safeBanner
-    ? ` style="background:linear-gradient(rgba(9,9,13,0.74),rgba(9,9,13,0.88)),url('${esc(safeBanner)}') center/cover no-repeat fixed;"`
-    : '';
+    ? ` style="--vf-accent:${esc(btnBg)};--vf-ink:${btnTextColor};background-image:linear-gradient(rgba(2,3,3,0.78),rgba(2,3,3,0.92)),url('${esc(safeBanner)}');background-size:cover;background-position:center;background-attachment:fixed;"`
+    : ` style="--vf-accent:${esc(btnBg)};--vf-ink:${btnTextColor};"`;
   const parsedSocials = Array.isArray(socialLinks) ? socialLinks.filter((l) => l && l.label && isValidHttpUrl(l.url)) : [];
+  const isSuccess = status === 'added';
+  const isError = status && alerts[status] && alerts[status][0] === 'rc-alert-error';
+  const pillLabel = isSuccess ? 'VERIFIED' : isError ? 'ACTION REQUIRED' : 'ENCRYPTED GATE';
+  const pillClass = isSuccess ? 'ok' : isError ? 'err' : '';
 
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 ${pageHead(cfg, 'Verify in ' + serverTitle, refreshMeta)}
-<body class="rc-auth-screen"${bodyBgStyle}>
-  <div class="rc-auth-box" style="max-width:450px;text-align:center;">
-    ${alertHtml}
-    <img class="rc-verify-avatar" src="${esc(picSrc)}" alt="Server Icon" onerror="this.src='${esc(appPath(cfg, '/assets/default-avatar.svg'))}'">
-    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;">${serverEmoji && !serverEmoji.startsWith('<') ? `${esc(serverEmoji)} ` : ''}${esc(serverTitle)}</h1>
-    <p style="color:var(--text-secondary);font-size:14.5px;margin:0 0 22px;">${esc(verifyBio || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.')}</p>
-    ${
-      allowActions && passwordRequired
-        ? `<form method="post" style="text-align:left;">
-            ${csrfField(sess)}
-            <div class="rc-form-group">
-              <label class="rc-label"><i class="fas fa-lock" style="margin-right:6px;"></i>Server Password</label>
-              <input class="rc-input" type="password" name="verify_password_input" placeholder="Enter server password to continue" required autofocus>
-            </div>
-            <button type="submit" name="unlock_verify" value="1" class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;">Unlock Verification</button>
-          </form>`
-        : allowActions
-          ? `<div style="display:flex;flex-direction:column;gap:10px;">
-              ${
-                requireCaptcha && discordOAuthUrl
-                  ? `<label style="display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 14px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-canvas);cursor:pointer;font-size:14px;">
-                      <input id="rcHumanCheck" type="checkbox" style="width:17px;height:17px;accent-color:${esc(btnBg)};" onchange="var btn=document.getElementById('rcVerifyAuthBtn');if(btn){btn.style.pointerEvents=this.checked?'auto':'none';btn.style.opacity=this.checked?'1':'0.45';}">
-                      <span>I confirm I am human (required)</span>
-                    </label>`
-                  : ''
-              }
-              ${
-                discordOAuthUrl
-                  ? `<a id="rcVerifyAuthBtn" class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;${requireCaptcha ? 'pointer-events:none;opacity:0.45;' : ''}" href="${esc(discordOAuthUrl)}"><i class="fab fa-discord"></i> ${esc(btnLabel)}</a>`
-                  : `<button class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;opacity:0.55;" disabled><i class="fab fa-discord"></i> ${esc(btnLabel)}</button>
-                     <div style="font-size:12.5px;color:var(--text-muted);">${!hasClientId ? 'Configure a Discord Bot in Dashboard -> Bots to activate live OAuth.' : 'Verification currently unavailable.'}</div>`
-              }
-              <form method="post">${csrfField(sess)}<button type="submit" name="optout" value="1" class="rc-btn rc-btn-danger-outline" style="width:100%;">Opt Out</button></form>
-            </div>`
-          : ''
-    }
-    ${
-      parsedSocials.length > 0
-        ? `<div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:18px;">
-            ${parsedSocials.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost rc-btn-sm">${esc(l.label)}</a>`).join('')}
-          </div>`
-        : ''
-    }
-    <div style="margin-top:20px;font-size:13px;color:var(--text-muted);">Secured by <a href="${esc(appPath(cfg, '/'))}">${esc(cfg.appName)}</a> &bull; <a href="${esc(appPath(cfg, '/terms/'))}">Privacy</a></div>
-  </div>
+<body class="rc-vf-body"${bodyBgStyle}>
+  <!-- Animated Volumetric Backdrop -->
+  <div class="rc-vf-grid" aria-hidden="true"></div>
+  <div class="rc-vf-beam" aria-hidden="true"></div>
+  <div class="rc-vf-orb a" aria-hidden="true"></div>
+  <div class="rc-vf-orb b" aria-hidden="true"></div>
+  <svg class="rc-vf-waves" viewBox="0 0 1440 240" fill="none" preserveAspectRatio="none" aria-hidden="true">
+    <path class="rc-lx-wave-path w1" d="M-40 150 C 260 60, 520 220, 820 120 C 1100 30, 1280 180, 1480 110" stroke="url(#vfWave1)" stroke-width="1.3"/>
+    <path class="rc-lx-wave-path w2" d="M-40 180 C 300 220, 540 80, 860 150 C 1140 210, 1300 70, 1480 140" stroke="url(#vfWave2)" stroke-width="1"/>
+    <defs>
+      <linearGradient id="vfWave1" x1="0" y1="0" x2="1440" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#86efac" stop-opacity="0"/>
+        <stop offset="35%" stop-color="#86efac" stop-opacity="0.45"/>
+        <stop offset="70%" stop-color="#5eead4" stop-opacity="0.3"/>
+        <stop offset="100%" stop-color="#86efac" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="vfWave2" x1="0" y1="0" x2="1440" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#5eead4" stop-opacity="0"/>
+        <stop offset="50%" stop-color="#86efac" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="#86efac" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <main class="rc-vf-wrap">
+    <div class="rc-vf-card-shell">
+      <div class="rc-vf-card-ring" aria-hidden="true"></div>
+      <div class="rc-vf-card">
+        <div class="rc-vf-pill ${pillClass}">
+          <span class="rc-vf-pill-dot"></span>
+          <span>${pillLabel}</span>
+        </div>
+
+        ${alertHtml ? `<div class="rc-vf-alert-wrap">${alertHtml}</div>` : ''}
+
+        <!-- Orbital Animated Server Avatar -->
+        <div class="rc-vf-avatar-stage">
+          <div class="rc-vf-orbit-outer" aria-hidden="true"></div>
+          <div class="rc-vf-orbit-inner" aria-hidden="true"></div>
+          <div class="rc-vf-avatar-glow" aria-hidden="true"></div>
+          ${
+            isSuccess
+              ? `<div class="rc-vf-success-ring"><i class="fas fa-check"></i></div>`
+              : `<img class="rc-vf-avatar" src="${esc(picSrc)}" alt="Server Icon" onerror="this.src='${esc(appPath(cfg, '/assets/default-avatar.svg'))}'">`
+          }
+        </div>
+
+        <h1 class="rc-vf-title">
+          ${serverEmoji && !serverEmoji.startsWith('<') ? `<span class="rc-vf-emoji">${esc(serverEmoji)}</span>` : ''}${esc(serverTitle)}
+        </h1>
+        <p class="rc-vf-bio">${esc(verifyBio || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.')}</p>
+
+        <div class="rc-vf-badges" aria-hidden="true">
+          <span><i class="fab fa-discord"></i> OAuth2</span>
+          <span><i class="fas fa-shield-alt"></i> Anti-VPN</span>
+          <span><i class="fas fa-lock"></i> Encrypted</span>
+        </div>
+
+        ${
+          allowActions && passwordRequired
+            ? `<form method="post" class="rc-vf-form">
+                ${csrfField(sess)}
+                <div class="rc-form-group" style="text-align:left;margin-bottom:14px;">
+                  <label class="rc-label"><i class="fas fa-lock" style="margin-right:6px;color:var(--vf-accent);"></i>Server Password</label>
+                  <input class="rc-input rc-vf-input" type="password" name="verify_password_input" placeholder="Enter server password to continue" required autofocus>
+                </div>
+                <button type="submit" name="unlock_verify" value="1" class="rc-vf-cta">
+                  <span class="rc-vf-sheen" aria-hidden="true"></span>
+                  <i class="fas fa-unlock"></i>
+                  <span>Unlock Verification</span>
+                </button>
+              </form>`
+            : allowActions
+              ? `<div class="rc-vf-actions">
+                  ${
+                    requireCaptcha && discordOAuthUrl
+                      ? `<label class="rc-vf-captcha">
+                          <input id="rcHumanCheck" type="checkbox" onchange="var btn=document.getElementById('rcVerifyAuthBtn');if(btn){btn.classList.toggle('is-locked',!this.checked);}">
+                          <span class="rc-vf-check-ui"><i class="fas fa-check"></i></span>
+                          <span>I confirm I am human</span>
+                        </label>`
+                      : ''
+                  }
+                  ${
+                    discordOAuthUrl
+                      ? `<a id="rcVerifyAuthBtn" class="rc-vf-cta ${requireCaptcha ? 'is-locked' : ''}" href="${esc(discordOAuthUrl)}">
+                          <span class="rc-vf-sheen" aria-hidden="true"></span>
+                          <i class="fab fa-discord" style="font-size:18px;"></i>
+                          <span>${esc(btnLabel)}</span>
+                          <span class="rc-vf-arrow" aria-hidden="true">&rarr;</span>
+                        </a>`
+                      : `<button class="rc-vf-cta is-locked" disabled>
+                          <i class="fab fa-discord" style="font-size:18px;"></i>
+                          <span>${esc(btnLabel)}</span>
+                        </button>
+                        <div class="rc-vf-note">${!hasClientId ? 'Configure a Discord Bot in Dashboard &rarr; Bots to activate live OAuth.' : 'Verification currently unavailable.'}</div>`
+                  }
+                  <form method="post" style="margin:0;">
+                    ${csrfField(sess)}
+                    <button type="submit" name="optout" value="1" class="rc-vf-optout">
+                      <i class="fas fa-sign-out-alt"></i> Opt Out &amp; Remove Data
+                    </button>
+                  </form>
+                </div>`
+              : ''
+        }
+
+        ${
+          isSuccess && isValidHttpUrl(redirectUrl)
+            ? `<div class="rc-vf-redirect-bar"><div class="rc-vf-redirect-fill"></div></div>
+               <div class="rc-vf-note">Redirecting you back in 3 seconds...</div>`
+            : ''
+        }
+
+        ${
+          parsedSocials.length > 0
+            ? `<div class="rc-vf-socials">
+                ${parsedSocials.map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="rc-vf-social-pill">${esc(l.label)} <span>&nearr;</span></a>`).join('')}
+              </div>`
+            : ''
+        }
+
+        <div class="rc-vf-foot">
+          <i class="fas fa-shield-alt" style="color:var(--vf-accent);font-size:10px;"></i>
+          <span>Secured by <a href="${esc(appPath(cfg, '/'))}">${esc(cfg.appName)}</a></span>
+          <span>&middot;</span>
+          <a href="${esc(appPath(cfg, '/terms/'))}">Privacy</a>
+        </div>
+      </div>
+    </div>
+  </main>
   ${status === 'added' && closeOnComplete ? `<script>setTimeout(function(){window.close();}, 2000);</script>` : ''}
 </body>
 </html>`;

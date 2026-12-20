@@ -2294,27 +2294,42 @@ export async function handleWebRequest(req, res) {
               pTitle, pDesc, pCol, cEmoji, logTpl, sidNum
             );
 
-            const vLink = `${cfg.appUrl}${appPath(cfg, `/v/${encodeURIComponent(srv.name)}`)}`;
-            const colorInt = Number.parseInt(pCol.slice(1), 16) || 0x4f46e5;
-            const sent = await sendChannelMessage(botCfg.botToken, chId, {
-              embeds: [{
-                title: `${cEmoji && !cEmoji.startsWith('<') ? `${cEmoji} ` : ''}${pTitle}`,
-                description: pDesc,
-                color: colorInt,
-                footer: { text: `${cfg.appName} Verification` },
-              }],
-              components: [{
-                type: 1,
-                components: [{
-                  type: 2,
-                  style: 5,
-                  label: srv.button_text || 'Verify',
-                  url: vLink,
+            if (!botCfg.botToken) {
+              flash(sess, 'error', 'No Discord bot token configured for this server. Assign a bot first in Dashboard → Bots.');
+            } else if (!/^\d{17,20}$/.test(chId)) {
+              flash(sess, 'error', 'Select a valid Discord target channel first.');
+            } else {
+              const reqProto = String(req.headers['x-forwarded-proto'] || (String(cfg.appUrl).startsWith('https://') ? 'https' : 'http')).split(',')[0].trim();
+              const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+              const publicOrigin = (cfg.appUrl && !/localhost|127\.0\.0\.1/i.test(cfg.appUrl))
+                ? cfg.appUrl.replace(/\/+$/, '')
+                : (reqHost ? `${reqProto}://${reqHost}` : cfg.appUrl.replace(/\/+$/, ''));
+              const vLink = `${publicOrigin}${appPath(cfg, `/v/${encodeURIComponent(srv.name)}`)}`;
+              const colorInt = Number.parseInt(pCol.slice(1), 16) || 0x86efac;
+              const embedTitle = `${cEmoji && !cEmoji.startsWith('<') ? `${cEmoji} ` : ''}${pTitle}`.slice(0, 256);
+              const payload = {
+                embeds: [{
+                  title: embedTitle,
+                  description: pDesc,
+                  color: colorInt,
+                  footer: { text: `${cfg.appName} Verification` },
                 }],
-              }],
-            });
-            if (sent.ok) flash(sess, 'success', 'Verification embed posted to Discord channel!');
-            else flash(sess, 'error', `Could not post embed: ${sent.error}`);
+              };
+              if (isValidHttpUrl(vLink)) {
+                payload.components = [{
+                  type: 1,
+                  components: [{
+                    type: 2,
+                    style: 5,
+                    label: String(srv.button_text || 'Verify').slice(0, 80),
+                    url: vLink,
+                  }],
+                }];
+              }
+              const sent = await sendChannelMessage(botCfg.botToken, chId, payload);
+              if (sent.ok) flash(sess, 'success', `Verification embed posted to channel! (${vLink})`);
+              else flash(sess, 'error', `Could not post embed: ${sent.error}`);
+            }
           } else if ('connect_webhook_channel' in body) {
             const botCfg = await resolveServerBotConfig(db, cfg, srv);
             const chId = String(body.webhook_channel_id || '').trim();
