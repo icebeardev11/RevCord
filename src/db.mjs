@@ -369,14 +369,24 @@ async function createPostgresAdapter(pgUrl) {
   });
   attachDatabasePool(pool);
 
-  await pool.query(buildSchemaSql(true));
-
-  const alterStmts = [
-    ...USER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE users ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
-    ...SERVER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE servers ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
-    ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
-  ];
-  await pool.query(alterStmts.join('\n'));
+  // Fast path: once schema exists, skip DDL cleanly; otherwise serialize cold-start DDL with an advisory lock
+  const check = await pool.query("SELECT to_regclass('public.pull_jobs') AS ready");
+  if (!check.rows[0]?.ready) {
+    const client = await pool.connect();
+    try {
+      await client.query('SELECT pg_advisory_lock(73829104)');
+      await client.query(buildSchemaSql(true));
+      const alterStmts = [
+        ...USER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE users ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+        ...SERVER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE servers ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+        ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
+      ];
+      await client.query(alterStmts.join('\n'));
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(73829104)').catch(() => {});
+      client.release();
+    }
+  }
 
   return {
     isPg: true,
