@@ -480,6 +480,19 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
         const refRes = await refreshUserToken(cfg, db, botCfg, member);
         if (refRes.status === 400 || refRes.status === 401) {
           await db.run('UPDATE members SET authorized = 0 WHERE id = ?', member.id);
+          if (serverRow?.kick_deauthorized) {
+            await fetch(`${DISCORD_API}/guilds/${serverRow.guildid}/members/${member.userid}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bot ${botCfg.botToken}` },
+              signal: AbortSignal.timeout(8000),
+            }).catch(() => {});
+          } else if (serverRow?.remove_unauth_role && serverRow?.roleid) {
+            await fetch(`${DISCORD_API}/guilds/${serverRow.guildid}/members/${member.userid}/roles/${serverRow.roleid}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bot ${botCfg.botToken}` },
+              signal: AbortSignal.timeout(8000),
+            }).catch(() => {});
+          }
           deauthorized++;
           processed++;
           if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Client, GatewayIntentBits, PermissionFlagsBits, SlashCommandBuilder, EmbedBuilder, ActivityType } from 'discord.js';
+import { Client, GatewayIntentBits, PermissionFlagsBits, SlashCommandBuilder, EmbedBuilder, ActivityType, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { getConfig } from './env.mjs';
 import { getDb } from './db.mjs';
 import { logError } from './security.mjs';
@@ -112,6 +112,42 @@ async function handleStatus(interaction) {
   await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, `${srvEmoji} ${cfg.appName} Server Status`, desc, 0x10f5a8)], ephemeral: true });
 }
 
+async function handleVerifyEmbed(interaction) {
+  const cfg = getConfig();
+  const guild = interaction.guild;
+  if (!guild) {
+    await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, 'Server Error', 'Run this command inside a Discord server.', 0xef4444)], ephemeral: true });
+    return;
+  }
+  const isAuthorized =
+    guild.ownerId === interaction.user.id ||
+    interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) ||
+    (cfg.ownerDiscordId && cfg.ownerDiscordId === interaction.user.id);
+  if (!isAuthorized) {
+    await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, 'Permission Denied', 'Only an Administrator can post verification embeds.', 0xef4444)], ephemeral: true });
+    return;
+  }
+  const db = await getDb();
+  const server = await db.get('SELECT * FROM servers WHERE guildid = ? AND deleted_at IS NULL', guild.id);
+  if (!server) {
+    await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, 'Not Linked', `Guild ID \`${guild.id}\` is not registered in ${cfg.appName}.`, 0xef4444)], ephemeral: true });
+    return;
+  }
+
+  const verifyUrl = `${cfg.appUrl}/v/${encodeURIComponent(server.name)}`;
+  const colorInt = Number.parseInt(String(server.verify_panel_color || '#5865f2').replace('#', ''), 16) || 0x5865f2;
+  const embed = new EmbedBuilder()
+    .setTitle(server.verify_panel_title || `Verify in ${server.display_name || server.name}`)
+    .setDescription(server.verify_panel_desc || 'Click the button below to verify your Discord account and receive your server role.')
+    .setColor(colorInt)
+    .setFooter({ text: `${cfg.appName} Verification` });
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(server.button_text || 'Verify Now').setURL(verifyUrl)
+  );
+  await interaction.channel?.send({ embeds: [embed], components: [row] });
+  await interaction.reply({ content: 'Verification panel sent to this channel.', ephemeral: true });
+}
+
 async function launchSingleClient(botToken) {
   if (!botToken || activeClients.has(botToken)) return activeClients.get(botToken) || null;
   const cfg = getConfig();
@@ -124,9 +160,10 @@ async function launchSingleClient(botToken) {
       activities: [{ name: `${cfg.emojis?.shield || '🛡️'} ${cfg.appName} Vault`, type: ActivityType.Watching }],
     });
     const commands = [
-      new SlashCommandBuilder().setName('pull').setDescription(`⚡ Restore verified ${cfg.appName} members into this server.`).toJSON(),
-      new SlashCommandBuilder().setName('status').setDescription(`🛡️ Check ${cfg.appName} backup status for this server.`).toJSON(),
-      new SlashCommandBuilder().setName('shutdown').setDescription(`🔒 Stop ${cfg.appName} bot gracefully (owner only).`).toJSON(),
+      new SlashCommandBuilder().setName('pull').setDescription(`Restore verified ${cfg.appName} members into this server.`).toJSON(),
+      new SlashCommandBuilder().setName('status').setDescription(`Check ${cfg.appName} backup status for this server.`).toJSON(),
+      new SlashCommandBuilder().setName('verify-embed').setDescription(`Post customizable ${cfg.appName} verification panel in this channel.`).toJSON(),
+      new SlashCommandBuilder().setName('shutdown').setDescription(`Stop ${cfg.appName} bot gracefully (owner only).`).toJSON(),
     ];
     await client.application.commands.set(commands).catch((e) => console.error('[Bot] Command sync error:', e?.message));
   });
@@ -136,6 +173,7 @@ async function launchSingleClient(botToken) {
     try {
       if (interaction.commandName === 'pull') await handlePull(interaction);
       else if (interaction.commandName === 'status') await handleStatus(interaction);
+      else if (interaction.commandName === 'verify-embed') await handleVerifyEmbed(interaction);
       else if (interaction.commandName === 'shutdown') {
         if (!cfg.ownerDiscordId || interaction.user.id !== cfg.ownerDiscordId) {
           await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, `${cfg.emojis?.lock || '🔒'} Permission Denied`, 'Only `OWNER_DISCORD_ID` can shut down the bot.', 0xef4444)], ephemeral: true });

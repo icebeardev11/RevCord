@@ -14,7 +14,9 @@ const SERIAL_INSERT_TABLES = new Set([
   'banned',
   'audit_logs',
   'api_keys',
-  'password_resets'
+  'password_resets',
+  'team_members',
+  'backups'
 ]);
 
 const USER_EXTRA_COLS = [
@@ -57,7 +59,13 @@ const SERVER_EXTRA_COLS = [
   ['reminder_seconds', 'INTEGER NOT NULL DEFAULT 0'],
   ['gateway_guild_id', 'TEXT DEFAULT NULL'],
   ['notify_verify_role_id', 'TEXT DEFAULT NULL'],
-  ['notify_block_role_id', 'TEXT DEFAULT NULL']
+  ['notify_block_role_id', 'TEXT DEFAULT NULL'],
+  ['verify_password', 'TEXT DEFAULT NULL'],
+  ['kick_deauthorized', 'INTEGER NOT NULL DEFAULT 0'],
+  ['collect_email', 'INTEGER NOT NULL DEFAULT 0'],
+  ['auto_backup_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+  ['auto_backup_interval', "TEXT NOT NULL DEFAULT 'daily'"],
+  ['last_backup_at', 'TEXT DEFAULT NULL']
 ];
 
 const MEMBER_EXTRA_COLS = [
@@ -65,7 +73,14 @@ const MEMBER_EXTRA_COLS = [
   ['discord_avatar', 'TEXT DEFAULT NULL'],
   ['email', 'TEXT DEFAULT NULL'],
   ['country', "TEXT DEFAULT 'Unknown'"],
-  ['authorized', 'INTEGER NOT NULL DEFAULT 1']
+  ['authorized', 'INTEGER NOT NULL DEFAULT 1'],
+  ['device_hash', 'TEXT DEFAULT NULL'],
+  ['user_agent', 'TEXT DEFAULT NULL'],
+  ['nitro_type', 'TEXT DEFAULT NULL']
+];
+
+const BLACKLIST_EXTRA_COLS = [
+  ['country', 'TEXT DEFAULT NULL']
 ];
 
 function normalizeParams(params) {
@@ -161,6 +176,7 @@ function buildSchemaSql(isPg) {
       ip TEXT NOT NULL,
       server TEXT NOT NULL,
       reason TEXT DEFAULT NULL,
+      country TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
     CREATE INDEX IF NOT EXISTS idx_blacklist_server ON blacklist(server, "user", ip);
@@ -240,6 +256,35 @@ function buildSchemaSql(isPg) {
       last_error TEXT DEFAULT NULL,
       updated_at ${bigInt} NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS team_members (
+      id ${pk},
+      owner TEXT NOT NULL,
+      member_username TEXT DEFAULT NULL,
+      member_email TEXT NOT NULL,
+      invite_token_hash TEXT NOT NULL UNIQUE,
+      role_label TEXT NOT NULL DEFAULT 'Staff',
+      server_ids_json TEXT NOT NULL DEFAULT '"*"',
+      can_pull INTEGER NOT NULL DEFAULT 1,
+      can_ban INTEGER NOT NULL DEFAULT 0,
+      can_manage_settings INTEGER NOT NULL DEFAULT 0,
+      can_view_pii INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_owner ON team_members(owner);
+    CREATE INDEX IF NOT EXISTS idx_team_member ON team_members(member_username);
+
+    CREATE TABLE IF NOT EXISTS backups (
+      id ${pk},
+      owner TEXT NOT NULL,
+      label TEXT NOT NULL,
+      server_count INTEGER NOT NULL DEFAULT 0,
+      member_count INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
+    );
+    CREATE INDEX IF NOT EXISTS idx_backups_owner ON backups(owner, created_at);
   `;
 }
 
@@ -331,6 +376,7 @@ async function createSqliteAdapter() {
   for (const [col, def] of USER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'users', col, def);
   for (const [col, def] of SERVER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'servers', col, def);
   for (const [col, def] of MEMBER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'members', col, def);
+  for (const [col, def] of BLACKLIST_EXTRA_COLS) ensureSqliteColumn(rawDb, 'blacklist', col, def);
 
   return {
     isPg: false,
@@ -369,9 +415,22 @@ async function createPostgresAdapter(pgUrl) {
   });
   attachDatabasePool(pool);
 
-  // Fast path: once schema exists, skip DDL cleanly; otherwise serialize cold-start DDL with an advisory lock
-  const check = await pool.query("SELECT to_regclass('public.pull_jobs') AS ready");
-  if (!check.rows[0]?.ready) {
+  // Fast path: skip DDL once latest tables and columns exist; otherwise serialize with advisory lock
+  const check = await pool.query(`
+    SELECT
+      to_regclass('public.backups') AS has_backups,
+      to_regclass('public.team_members') AS has_teams,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'servers' AND column_name = 'auto_backup_enabled'
+      ) AS has_srv_cols,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'blacklist' AND column_name = 'country'
+      ) AS has_bl_cols
+  `);
+  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols);
+  if (!schemaOk) {
     const client = await pool.connect();
     try {
       await client.query('SELECT pg_advisory_lock(73829104)');
@@ -379,7 +438,8 @@ async function createPostgresAdapter(pgUrl) {
       const alterStmts = [
         ...USER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE users ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
         ...SERVER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE servers ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
-        ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
+        ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+        ...BLACKLIST_EXTRA_COLS.map(([col, def]) => `ALTER TABLE blacklist ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
       ];
       await client.query(alterStmts.join('\n'));
     } finally {

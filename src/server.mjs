@@ -41,7 +41,15 @@ import {
   sendWelcomeEmail,
   sendSecurityAlertEmail,
   sendTestEmail,
+  sendTeamInviteEmail,
 } from './mailer.mjs';
+import { renderPullCalculatorPage } from './landing-views.mjs';
+import {
+  getAccessibleServersForUser,
+  hasServerPerm,
+  createBackupSnapshot,
+  renderTeamsView,
+} from './teams.mjs';
 import {
   renderDashboardView,
   renderMembersView,
@@ -124,6 +132,43 @@ function parseCookies(req) {
     if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
   }
   return out;
+}
+
+function parseCompactBrowser(req) {
+  const rawUa = String(req.headers['user-agent'] || '');
+  const lang = String(req.headers['accept-language'] || '').split(',')[0] || '';
+  const platformHdr = String(req.headers['sec-ch-ua-platform'] || '').replace(/["']/g, '');
+  let browser = 'Browser';
+  if (/Edg\/(\d+)/i.test(rawUa)) browser = 'Edge ' + rawUa.match(/Edg\/(\d+)/i)[1];
+  else if (/OPR\/(\d+)/i.test(rawUa)) browser = 'Opera ' + rawUa.match(/OPR\/(\d+)/i)[1];
+  else if (/Chrome\/(\d+)/i.test(rawUa)) browser = 'Chrome ' + rawUa.match(/Chrome\/(\d+)/i)[1];
+  else if (/Firefox\/(\d+)/i.test(rawUa)) browser = 'Firefox ' + rawUa.match(/Firefox\/(\d+)/i)[1];
+  else if (/Safari\/(\d+)/i.test(rawUa)) browser = 'Safari';
+  let os = platformHdr || 'Unknown OS';
+  if (!platformHdr) {
+    if (/Windows/i.test(rawUa)) os = 'Windows';
+    else if (/iPhone|iPad|iOS/i.test(rawUa)) os = 'iOS';
+    else if (/Android/i.test(rawUa)) os = 'Android';
+    else if (/Mac OS/i.test(rawUa)) os = 'macOS';
+    else if (/Linux/i.test(rawUa)) os = 'Linux';
+  }
+  const uaLabel = `${browser} • ${os}`.slice(0, 80);
+  const deviceHash = crypto.createHash('sha256').update(`${rawUa}|${lang}|${platformHdr}`).digest('hex').slice(0, 32);
+  return { uaLabel, deviceHash };
+}
+
+function parseNitroTier(premiumType) {
+  const n = Number(premiumType || 0);
+  if (n === 1) return 'Nitro Classic';
+  if (n === 2) return 'Nitro';
+  if (n === 3) return 'Nitro Basic';
+  return 'None';
+}
+
+function timingSafeStringMatch(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
 function buildSessionCookie(value, cfg, clear = false) {
@@ -473,7 +518,8 @@ export async function handleWebRequest(req, res) {
       let botCfg = null;
       let defaultGuildId = '';
       if (serverIdParam) {
-        const srv = await db.get('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL', Number(serverIdParam), currentUser.username);
+        const access = await getAccessibleServersForUser(db, currentUser.username);
+        const srv = access.allServers.find((s) => Number(s.id) === Number(serverIdParam) && !s.deleted_at);
         if (!srv) return sendJson(res, { ok: false, guilds: [], error: 'Server not found' }, 404);
         botCfg = await resolveServerBotConfig(db, cfg, srv);
         defaultGuildId = String(srv.guildid || '');
@@ -503,8 +549,12 @@ export async function handleWebRequest(req, res) {
     if (pathname === '/api/ui/pull' && req.method === 'POST') {
       if (!currentUser) return sendJson(res, { ok: false, error: 'Unauthorized' }, 401);
       const body = await readJsonBody(req);
-      const srv = await db.get('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL', Number(body.server_id), currentUser.username);
+      const access = await getAccessibleServersForUser(db, currentUser.username);
+      const srv = access.allServers.find((s) => Number(s.id) === Number(body.server_id) && !s.deleted_at);
       if (!srv) return sendJson(res, { ok: false, error: 'Server not found' }, 404);
+      if (!hasServerPerm(srv, 'can_pull')) {
+        return sendJson(res, { ok: false, error: 'Permission denied: your team role does not allow pulling members.' }, 403);
+      }
 
       const targetGuildId = String(body.target_guild_id || srv.guildid || '').trim();
       if (!/^\d{17,20}$/.test(targetGuildId)) {
@@ -634,7 +684,8 @@ export async function handleWebRequest(req, res) {
       if (!guildIdParam) return sendJson(res, { ok: false, roles: [], error: 'Guild ID is required' }, 400);
       let token = cfg.botToken;
       if (serverIdParam) {
-        const srv = await db.get('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL', Number(serverIdParam), currentUser.username);
+        const access = await getAccessibleServersForUser(db, currentUser.username);
+        const srv = access.allServers.find((s) => Number(s.id) === Number(serverIdParam) && !s.deleted_at);
         if (srv) {
           const resolved = await resolveServerBotConfig(db, cfg, srv);
           if (resolved?.botToken) token = resolved.botToken;
@@ -655,6 +706,40 @@ export async function handleWebRequest(req, res) {
         members: (await db.get('SELECT COUNT(*) AS cnt FROM members')).cnt,
       };
       return sendHtml(res, renderLandingPage(cfg, stats, currentUser));
+    }
+
+    if (pathname === '/tools/calculator' || pathname === '/tools/calculator/') {
+      return sendHtml(res, renderPullCalculatorPage(cfg, currentUser));
+    }
+
+    if (pathname === '/teams/accept' || pathname === '/teams/accept/') {
+      const rawTok = String(urlObj.searchParams.get('token') || '').trim();
+      if (!rawTok) {
+        return sendHtml(res, renderMessagePage(cfg, 'Invalid Invite', 'Missing team invitation token.', true, '/dashboard'), 400);
+      }
+      if (!currentUser) {
+        sess.pendingTeamInvite = rawTok;
+        flash(sess, 'info', 'Sign in or create an account to accept your team invitation.');
+        await saveSession(sid, sess);
+        return redirect(res, appPath(cfg, '/login/'));
+      }
+      const tokHash = crypto.createHash('sha256').update(rawTok).digest('hex');
+      const inviteRow = await db.get('SELECT * FROM team_members WHERE invite_token_hash = ?', tokHash);
+      if (!inviteRow) {
+        return sendHtml(res, renderMessagePage(cfg, 'Invite Expired', 'This team invitation link is invalid or revoked.', true, '/dashboard'), 404);
+      }
+      if (inviteRow.owner.toLowerCase() === currentUser.username.toLowerCase()) {
+        return redirect(res, appPath(cfg, '/dashboard/teams'));
+      }
+      await db.run(
+        "UPDATE team_members SET member_username = ?, status = 'active' WHERE id = ?",
+        currentUser.username,
+        inviteRow.id
+      );
+      await addAuditLog(inviteRow.owner, 'team', `${currentUser.username} accepted staff invite (${inviteRow.role_label})`);
+      flash(sess, 'success', `Joined ${inviteRow.owner}'s workspace as ${inviteRow.role_label}!`);
+      await saveSession(sid, sess);
+      return redirect(res, appPath(cfg, '/dashboard'));
     }
 
       if (pathname === '/terms/' || pathname === '/terms') {
@@ -738,7 +823,10 @@ export async function handleWebRequest(req, res) {
                   );
                 }
               }
-              await rotateSession(sid, res, cfg, { username: row.username });
+              await rotateSession(sid, res, cfg, {
+                username: row.username,
+                pendingTeamInvite: sess.pendingTeamInvite || null,
+              });
               return redirect(res, appPath(cfg, '/dashboard'));
             }
           }
@@ -799,7 +887,10 @@ export async function handleWebRequest(req, res) {
                 })
               );
             }
-            const nextWrap = await rotateSession(sid, res, cfg, { username: un });
+            const nextWrap = await rotateSession(sid, res, cfg, {
+              username: un,
+              pendingTeamInvite: sess.pendingTeamInvite || null,
+            });
             flash(nextWrap.data, 'success', `Welcome to ${cfg.appName}! Add your Discord bot or create your first server.`);
             await saveSession(nextWrap.sid, nextWrap.data);
             return redirect(res, appPath(cfg, '/dashboard'));
@@ -967,7 +1058,7 @@ export async function handleWebRequest(req, res) {
             return sendHtml(res, renderMessagePage(cfg, 'Banned', 'Account banned: ' + user.banned, true, '/login/'), 403);
           }
           await addAuditLog(user.username, 'auth', `Signed in via Discord (${me.username})`);
-          await rotateSession(sid, res, cfg, { username: user.username });
+          await rotateSession(sid, res, cfg, { username: user.username, pendingTeamInvite: sess.pendingTeamInvite || null });
           return redirect(res, appPath(cfg, '/dashboard'));
         }
 
@@ -1089,6 +1180,9 @@ export async function handleWebRequest(req, res) {
               : discordUser.username;
             const dAvatar = discordUser.avatar ? `https://cdn.discordapp.com/avatars/${uid}/${discordUser.avatar}.png` : null;
             const ip = getClientIp(req, cfg.useCloudflare);
+            const { uaLabel, deviceHash } = parseCompactBrowser(req);
+            const nitroLabel = parseNitroTier(discordUser.premium_type);
+            const collectedEmail = discordUser.email ? String(discordUser.email).slice(0, 255) : null;
             const guildId = String(srvRow.guildid);
             const blockPing = srvRow.notify_block_role_id ? `<@&${srvRow.notify_block_role_id}>` : '';
 
@@ -1114,18 +1208,7 @@ export async function handleWebRequest(req, res) {
               }
             }
 
-            // 2. Check Blacklist
-            const blacklisted = !securityBlocked && srvRow.block_scammers !== 0
-              ? await db.get('SELECT id FROM blacklist WHERE ("user" = ? OR ip = ?) AND server = ?', uid, ip, guildId)
-              : null;
-
-            if (!securityBlocked && blacklisted) {
-              securityBlocked = true;
-              status = 'blacklisted';
-              await addAuditLog(srvRow.owner, 'blacklist_blocked', `Blocked blacklisted user ${dName} (${uid})`, { serverId: srvRow.id, guildid: guildId });
-            }
-
-            // 3. Check VPN & Mobile Wireless Networks
+            // 2. Check VPN & Mobile Wireless Networks
             if (!securityBlocked && (srvRow.vpncheck === 1 || srvRow.block_mobile === 1) && ip !== '127.0.0.1' && ip !== '::1' && ip !== '0.0.0.0') {
               let pcUrl = `https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1`;
               if (cfg.proxycheckKey) pcUrl += `&key=${encodeURIComponent(cfg.proxycheckKey)}`;
@@ -1156,7 +1239,7 @@ export async function handleWebRequest(req, res) {
               }
             }
 
-            // 4. Country Firewall & Geo Lookup
+            // 3. Country Firewall & Geo Lookup
             let country = 'Unknown';
             if (!securityBlocked) {
               const cfCountry = req.headers['cf-ipcountry'] ? String(req.headers['cf-ipcountry']) : null;
@@ -1174,10 +1257,33 @@ export async function handleWebRequest(req, res) {
               }
             }
 
-            // 5. Alt Account IP Screening
+            // 4. Check Blacklist (Discord User ID, IP, or Country)
+            const blacklisted = !securityBlocked && srvRow.block_scammers !== 0
+              ? await db.get(
+                  'SELECT id FROM blacklist WHERE server = ? AND ("user" = ? OR ip = ? OR (country IS NOT NULL AND country != \'\' AND LOWER(country) = LOWER(?))) LIMIT 1',
+                  guildId,
+                  uid,
+                  ip,
+                  country
+                )
+              : null;
+
+            if (!securityBlocked && blacklisted) {
+              securityBlocked = true;
+              status = 'blacklisted';
+              await addAuditLog(srvRow.owner, 'blacklist_blocked', `Blocked blacklisted user ${dName} (${uid})`, { serverId: srvRow.id, guildid: guildId });
+            }
+
+            // 5. Alt Account IP & Device Fingerprint Screening
             let skipRoleForAlt = false;
             if (!securityBlocked && (srvRow.alt_detect === 1 || srvRow.no_role_alts === 1)) {
-              const altRow = await db.get('SELECT id, userid FROM members WHERE server = ? AND ip = ? AND userid != ? LIMIT 1', guildId, ip, uid);
+              const altRow = await db.get(
+                'SELECT id, userid FROM members WHERE server = ? AND userid != ? AND (ip = ? OR (device_hash IS NOT NULL AND device_hash = ?)) LIMIT 1',
+                guildId,
+                uid,
+                ip,
+                deviceHash
+              );
               if (altRow) {
                 if (srvRow.alt_detect === 1) {
                   securityBlocked = true;
@@ -1210,18 +1316,22 @@ export async function handleWebRequest(req, res) {
                     await addUserToGuild(cfg, botCfg.botToken, { userid: uid, access_token: accessToken }, { guildid: srvRow.gateway_guild_id }).catch(() => {});
                   }
                   await db.run(
-                    `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, country, authorized, verified_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
+                    `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, email, country, device_hash, user_agent, nitro_type, authorized, verified_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
                      ON CONFLICT(userid, server) DO UPDATE SET
                        access_token = excluded.access_token,
                        refresh_token = excluded.refresh_token,
                        ip = excluded.ip,
                        discord_username = excluded.discord_username,
                        discord_avatar = excluded.discord_avatar,
+                       email = COALESCE(excluded.email, members.email),
                        country = excluded.country,
+                       device_hash = excluded.device_hash,
+                       user_agent = excluded.user_agent,
+                       nitro_type = excluded.nitro_type,
                        authorized = 1,
                        verified_at = datetime('now')`,
-                    uid, accessToken, refreshToken, guildId, ip, dName, dAvatar, country
+                    uid, accessToken, refreshToken, guildId, ip, dName, dAvatar, collectedEmail, country, deviceHash, uaLabel, nitroLabel
                   );
 
                   await addAuditLog(srvRow.owner, 'verify', `Verified ${dName} (${uid}) in ${srvRow.name}`, { serverId: srvRow.id, guildid: guildId });
@@ -1236,14 +1346,15 @@ export async function handleWebRequest(req, res) {
                         .replace(/\{ip\}/gi, ip)
                     : undefined;
                   await sendWebhook(srvRow.webhook, verifyPing, `${cfg.appName} Verify`, [{
-                    title: `${srvEmoji} ${cfg.emojis?.check || '✅'} Successfully Verified`,
+                    title: `${srvEmoji} Verified Member`,
                     description: customDesc,
-                    color: 0x10f5a8,
+                    color: 0x10b981,
                     timestamp: new Date().toISOString(),
                     fields: [
-                      { name: `${cfg.emojis?.users || '👤'} Member`, value: `${dName} (\`${uid}\`)`, inline: true },
-                      { name: `${cfg.emojis?.globe || '🌐'} Location / IP`, value: `${country} (\`${ip}\`)`, inline: true },
-                      { name: `${srvEmoji} Server`, value: `${srvRow.display_name || srvRow.name}`, inline: true },
+                      { name: 'Member', value: `${dName} (\`${uid}\`)`, inline: true },
+                      { name: 'Location / IP', value: `${country} (\`${ip}\`)`, inline: true },
+                      { name: 'Browser / Tier', value: `${uaLabel} (${nitroLabel})`, inline: true },
+                      ...(collectedEmail ? [{ name: 'Email', value: `\`${collectedEmail}\``, inline: true }] : []),
                     ],
                   }]);
                   status = 'added';
@@ -1256,9 +1367,20 @@ export async function handleWebRequest(req, res) {
           }
         }
 
+        let passwordErrMsg = null;
         if (req.method === 'POST' && srvRow) {
           const body = await readFormBody(req);
-          if ('optout' in body) {
+          if ('unlock_verify' in body) {
+            if (!verifyCsrf(sess, body)) {
+              status = 'csrf';
+            } else if (srvRow.verify_password && timingSafeStringMatch(body.verify_password_input || '', srvRow.verify_password)) {
+              if (!sess.unlockedServers || typeof sess.unlockedServers !== 'object') sess.unlockedServers = {};
+              sess.unlockedServers[String(srvRow.id)] = true;
+            } else {
+              status = 'password_wrong';
+              passwordErrMsg = 'Incorrect server password. Please check and try again.';
+            }
+          } else if ('optout' in body) {
             if (!verifyCsrf(sess, body)) status = 'csrf';
             else if (!sess.lastVerifiedUid) status = 'notauthed';
             else if (srvRow.guildid) {
@@ -1280,14 +1402,16 @@ export async function handleWebRequest(req, res) {
           }
         }
 
+        const isPasswordLocked = Boolean(srvRow?.verify_password && !sess.unlockedServers?.[String(srvRow.id)]);
+
         let discordOAuthUrl = null;
-        if (srvRow && srvRow.guildid && !bannedReason && botCfg.clientId) {
+        if (srvRow && srvRow.guildid && !bannedReason && !isPasswordLocked && botCfg.clientId) {
           if (!sess.oauthState) sess.oauthState = crypto.randomBytes(16).toString('hex');
           const authParams = new URLSearchParams({
             client_id: botCfg.clientId,
             redirect_uri: cfg.redirectUri,
             response_type: 'code',
-            scope: 'identify guilds.join',
+            scope: srvRow.collect_email ? 'identify email guilds.join' : 'identify guilds.join',
             state: sess.oauthState,
           });
           discordOAuthUrl = `https://discord.com/oauth2/authorize?${authParams.toString()}`;
@@ -1320,6 +1444,8 @@ export async function handleWebRequest(req, res) {
             discordOAuthUrl,
             allowActions: Boolean(srvRow && !bannedReason),
             hasClientId: Boolean(botCfg.clientId),
+            passwordRequired: isPasswordLocked,
+            passwordError: passwordErrMsg,
           })
         );
       }
@@ -1349,7 +1475,24 @@ export async function handleWebRequest(req, res) {
         return redirect(res, appPath(cfg, '/dashboard/settings'));
       }
 
-      const allUserServers = await getUserServers(currentUser.username);
+      if (sess.pendingTeamInvite) {
+        const rawTok = String(sess.pendingTeamInvite).trim();
+        sess.pendingTeamInvite = null;
+        if (rawTok) {
+          const tokHash = crypto.createHash('sha256').update(rawTok).digest('hex');
+          const inv = await db.get('SELECT * FROM team_members WHERE invite_token_hash = ?', tokHash);
+          if (inv && inv.owner.toLowerCase() !== currentUser.username.toLowerCase()) {
+            await db.run("UPDATE team_members SET member_username = ?, status = 'active' WHERE id = ?", currentUser.username, inv.id);
+            await addAuditLog(inv.owner, 'team', `${currentUser.username} accepted staff invite (${inv.role_label})`);
+            flash(sess, 'success', `Joined ${inv.owner}'s workspace as ${inv.role_label}!`);
+          }
+        }
+        await saveSession(sid, sess);
+      }
+
+      const accessCtx = await getAccessibleServersForUser(db, currentUser.username);
+      const ownedUserServers = accessCtx.ownedServers;
+      const allUserServers = accessCtx.allServers;
       const activeUserServers = allUserServers.filter((s) => !s.deleted_at);
 
       // 1. Dashboard Overview (/dashboard)
@@ -1366,18 +1509,24 @@ export async function handleWebRequest(req, res) {
         const botsCount = (await db.get('SELECT COUNT(*) AS cnt FROM bots WHERE owner = ?', currentUser.username)).cnt + (cfg.botToken ? 1 : 0);
         const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
 
+        const ownerScopeList = [...new Set([currentUser.username, ...targetServers.map((s) => s.owner)])];
+        const ownerPh = ownerScopeList.map(() => '?').join(',');
         const recovered = (
-          await db.get("SELECT COALESCE(SUM(count_value), 0) AS s FROM audit_logs WHERE owner = ? AND event_type = 'pull' AND created_at >= ?", currentUser.username, weekAgo)
+          await db.get(`SELECT COALESCE(SUM(count_value), 0) AS s FROM audit_logs WHERE owner IN (${ownerPh}) AND event_type = 'pull' AND created_at >= ?`, ...ownerScopeList, weekAgo)
         ).s;
         const backups = (
-          await db.get("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type = 'backup' AND created_at >= ?", currentUser.username, weekAgo)
+          await db.get(`SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner IN (${ownerPh}) AND event_type = 'backup' AND created_at >= ?`, ...ownerScopeList, weekAgo)
         ).cnt;
         const threatsWeek = (
-          await db.get("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type IN ('vpn_blocked','blacklist_blocked') AND created_at >= ?", currentUser.username, weekAgo)
+          await db.get(`SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner IN (${ownerPh}) AND event_type IN ('vpn_blocked','blacklist_blocked') AND created_at >= ?`, ...ownerScopeList, weekAgo)
         ).cnt;
         const threatsTotal = (
-          await db.get("SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner = ? AND event_type IN ('vpn_blocked','blacklist_blocked')", currentUser.username)
+          await db.get(`SELECT COUNT(*) AS cnt FROM audit_logs WHERE owner IN (${ownerPh}) AND event_type IN ('vpn_blocked','blacklist_blocked')`, ...ownerScopeList)
         ).cnt;
+        const recentPulls = await db.all(
+          `SELECT summary, guildid, count_value, created_at FROM audit_logs WHERE owner IN (${ownerPh}) AND event_type = 'pull' ORDER BY id DESC LIMIT 6`,
+          ...ownerScopeList
+        );
 
         const chart = await buildChartSeries(db, guildIds, rangeDays);
         let locations = [];
@@ -1407,6 +1556,7 @@ export async function handleWebRequest(req, res) {
           totalMembers: chart.total,
           deltaMembers: chart.delta,
           locations,
+          recentPulls,
           emailStatus,
         });
         return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Dashboard', 'dashboard', bodyHtml));
@@ -1424,38 +1574,53 @@ export async function handleWebRequest(req, res) {
           if (!verifyCsrf(sess, body)) {
             flash(sess, 'error', 'Invalid security token.');
           } else if ('delete_unauthorized' in body && selectedServer.guildid) {
-            const del = await db.run('DELETE FROM members WHERE server = ? AND authorized = 0', String(selectedServer.guildid));
-            flash(sess, 'success', `Removed ${del.changes} deauthorized member(s).`);
+            if (!hasServerPerm(selectedServer, 'can_manage_settings')) flash(sess, 'error', 'Permission denied: Manage Settings required.');
+            else {
+              const del = await db.run('DELETE FROM members WHERE server = ? AND authorized = 0', String(selectedServer.guildid));
+              flash(sess, 'success', `Removed ${del.changes} deauthorized member(s).`);
+            }
           } else if ('deleteuser' in body && selectedServer.guildid) {
-            const del = await db.run('DELETE FROM members WHERE userid = ? AND server = ?', String(body.deleteuser), String(selectedServer.guildid));
-            flash(sess, del.changes > 0 ? 'success' : 'error', del.changes > 0 ? 'Member removed.' : 'Member not found.');
+            if (!hasServerPerm(selectedServer, 'can_manage_settings')) flash(sess, 'error', 'Permission denied: Manage Settings required.');
+            else {
+              const del = await db.run('DELETE FROM members WHERE userid = ? AND server = ?', String(body.deleteuser), String(selectedServer.guildid));
+              flash(sess, del.changes > 0 ? 'success' : 'error', del.changes > 0 ? 'Member removed.' : 'Member not found.');
+            }
           } else if ('banuser' in body && selectedServer.guildid) {
-            const uid = String(body.banuser).trim();
-            const m = await db.get('SELECT ip FROM members WHERE userid = ? AND server = ?', uid, String(selectedServer.guildid));
-            if (m) {
-              await db.run('INSERT INTO blacklist ("user", ip, server, reason) VALUES (?, ?, ?, ?)', uid, m.ip || '0.0.0.0', String(selectedServer.guildid), 'Blacklisted from Members');
-              await db.run('DELETE FROM members WHERE userid = ? AND server = ?', uid, String(selectedServer.guildid));
-              flash(sess, 'success', `Blacklisted ${uid} and IP ${m.ip || 'N/A'}.`);
+            if (!hasServerPerm(selectedServer, 'can_ban')) flash(sess, 'error', 'Permission denied: Ban/Blacklist permission required.');
+            else {
+              const uid = String(body.banuser).trim();
+              const m = await db.get('SELECT ip FROM members WHERE userid = ? AND server = ?', uid, String(selectedServer.guildid));
+              if (m) {
+                await db.run('INSERT INTO blacklist ("user", ip, server, reason) VALUES (?, ?, ?, ?)', uid, m.ip || '0.0.0.0', String(selectedServer.guildid), 'Blacklisted from Members');
+                await db.run('DELETE FROM members WHERE userid = ? AND server = ?', uid, String(selectedServer.guildid));
+                flash(sess, 'success', `Blacklisted ${uid}.`);
+              }
             }
           } else if ('pull_single' in body) {
-            const resPull = await pullServerMembers(cfg, db, selectedServer, String(body.pull_single).trim());
-            flash(sess, resPull.ok && resPull.restored > 0 ? 'success' : 'error', resPull.ok && resPull.restored > 0 ? 'Member restored to guild!' : (resPull.error || resPull.lastError || 'Could not restore member (marked deauthorized if revoked).'));
+            if (!hasServerPerm(selectedServer, 'can_pull')) flash(sess, 'error', 'Permission denied: Pull permission required.');
+            else {
+              const resPull = await pullServerMembers(cfg, db, selectedServer, String(body.pull_single).trim());
+              flash(sess, resPull.ok && resPull.restored > 0 ? 'success' : 'error', resPull.ok && resPull.restored > 0 ? 'Member restored to guild!' : (resPull.error || resPull.lastError || 'Could not restore member (marked deauthorized if revoked).'));
+            }
           } else if ('transfer_members' in body && selectedServer.guildid) {
-            const targetSrv = activeUserServers.find((s) => String(s.id) === String(body.target_server_id));
-            if (!targetSrv || !targetSrv.guildid) {
-              flash(sess, 'error', 'Target server must have a Guild ID configured.');
-            } else {
-              const srcMembers = await db.all('SELECT * FROM members WHERE server = ?', String(selectedServer.guildid));
-              let copied = 0;
-              const insertSql =
-                `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, country, authorized, verified_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(userid, server) DO NOTHING`;
-              for (const m of srcMembers) {
-                const info = await db.run(insertSql, m.userid, m.access_token, m.refresh_token, String(targetSrv.guildid), m.ip, m.discord_username, m.discord_avatar, m.country, m.authorized, m.verified_at);
-                if (info.changes > 0) copied++;
+            if (!hasServerPerm(selectedServer, 'can_manage_settings')) flash(sess, 'error', 'Permission denied.');
+            else {
+              const targetSrv = ownedUserServers.find((s) => !s.deleted_at && String(s.id) === String(body.target_server_id));
+              if (!targetSrv || !targetSrv.guildid) {
+                flash(sess, 'error', 'Target server must have a Guild ID configured.');
+              } else {
+                const srcMembers = await db.all('SELECT * FROM members WHERE server = ?', String(selectedServer.guildid));
+                let copied = 0;
+                const insertSql =
+                  `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, email, country, device_hash, user_agent, nitro_type, authorized, verified_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(userid, server) DO NOTHING`;
+                for (const m of srcMembers) {
+                  const info = await db.run(insertSql, m.userid, m.access_token, m.refresh_token, String(targetSrv.guildid), m.ip, m.discord_username, m.discord_avatar, m.email, m.country, m.device_hash, m.user_agent, m.nitro_type, m.authorized, m.verified_at);
+                  if (info.changes > 0) copied++;
+                }
+                flash(sess, 'success', `Transferred ${copied} member record(s) to ${targetSrv.name}.`);
               }
-              flash(sess, 'success', `Transferred ${copied} member record(s) to ${targetSrv.name}.`);
             }
           }
           await saveSession(sid, sess);
@@ -1522,12 +1687,13 @@ export async function handleWebRequest(req, res) {
         const bodyHtml = renderMembersView(cfg, sess, {
           servers: allUserServers,
           selectedServer,
-          otherServers: activeUserServers.filter((s) => !selectedServer || s.id !== selectedServer.id),
+          otherServers: ownedUserServers.filter((s) => !s.deleted_at && (!selectedServer || s.id !== selectedServer.id)),
           members,
           stats,
           botHealth,
           query: q,
           filterStatus,
+          perms: selectedServer?._teamPerms,
         });
         return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, selectedServer, flashes, 'Members', selectedServer ? 'members-' + selectedServer.id : 'members', bodyHtml));
       }
@@ -1745,11 +1911,16 @@ export async function handleWebRequest(req, res) {
       const srvSettingsMatch = pathname.match(/^\/dashboard\/servers\/(\d+)\/settings\/?$/);
       if (srvSettingsMatch) {
         const sidNum = Number(srvSettingsMatch[1]);
-        const srv = await db.get('SELECT * FROM servers WHERE id = ? AND owner = ? AND deleted_at IS NULL', sidNum, currentUser.username);
+        const srv = activeUserServers.find((s) => Number(s.id) === sidNum);
         if (!srv) {
           flash(sess, 'error', 'Server not found.');
           await saveSession(sid, sess);
           return redirect(res, appPath(cfg, '/dashboard/servers'));
+        }
+        if (!hasServerPerm(srv, 'can_manage_settings')) {
+          flash(sess, 'error', 'Permission denied: your team role cannot modify server settings.');
+          await saveSession(sid, sess);
+          return redirect(res, appPath(cfg, `/dashboard/members/${srv.id}`));
         }
 
         const activeTab = urlObj.searchParams.get('tab') || 'general';
@@ -1773,8 +1944,8 @@ export async function handleWebRequest(req, res) {
             else if (roleid && !/^\d{17,20}$/.test(roleid)) flash(sess, 'error', 'Invalid Verified Role ID.');
             else {
               await db.run(
-                'UPDATE servers SET name = ?, display_name = ?, guildid = ?, roleid = ?, verify_action = ?, bot_id = ? WHERE id = ? AND owner = ?',
-                name, displayName, guildid, roleid || null, verifyAction, botId, sidNum, currentUser.username
+                'UPDATE servers SET name = ?, display_name = ?, guildid = ?, roleid = ?, verify_action = ?, bot_id = ? WHERE id = ?',
+                name, displayName, guildid, roleid || null, verifyAction, botId, sidNum
               );
               if (srv.guildid && srv.guildid !== guildid) {
                 await db.run('UPDATE members SET server = ? WHERE server = ?', guildid, String(srv.guildid));
@@ -1804,7 +1975,7 @@ export async function handleWebRequest(req, res) {
             if (bannerUrl && !isValidHttpUrl(bannerUrl)) flash(sess, 'error', 'Banner background must be a valid HTTP/HTTPS URL.');
             else {
               await db.run(
-                'UPDATE servers SET display_name = ?, verify_bio = ?, pic = ?, banner_url = ?, button_text = ?, accent_color = ?, social_links_json = ? WHERE id = ? AND owner = ?',
+                'UPDATE servers SET display_name = ?, verify_bio = ?, pic = ?, banner_url = ?, button_text = ?, accent_color = ?, social_links_json = ? WHERE id = ?',
                 displayName,
                 verifyBio,
                 pic,
@@ -1812,45 +1983,49 @@ export async function handleWebRequest(req, res) {
                 buttonText,
                 accentColor,
                 parsedSocials.length ? JSON.stringify(parsedSocials) : null,
-                sidNum,
-                currentUser.username
+                sidNum
               );
               flash(sess, 'success', 'Verification page appearance published!');
             }
           } else if ('save_security' in body) {
             const ageDays = Math.max(0, Math.min(3650, Math.floor(Number(body.min_account_age_days) || 0)));
+            const vPass = String(body.verify_password || '').trim().slice(0, 128) || null;
             await db.run(
               `UPDATE servers SET
                  min_account_age_days = ?, require_captcha = ?, close_on_complete = ?,
+                 collect_email = ?, verify_password = ?,
                  vpncheck = ?, block_mobile = ?, remove_unauth_role = ?,
-                 block_scammers = ?, alt_detect = ?, no_role_alts = ?
-               WHERE id = ? AND owner = ?`,
+                 kick_deauthorized = ?, block_scammers = ?, alt_detect = ?, no_role_alts = ?
+               WHERE id = ?`,
               ageDays,
               body.require_captcha ? 1 : 0,
               body.close_on_complete ? 1 : 0,
+              body.collect_email ? 1 : 0,
+              vPass,
               body.vpncheck ? 1 : 0,
               body.block_mobile ? 1 : 0,
               body.remove_unauth_role ? 1 : 0,
+              body.kick_deauthorized ? 1 : 0,
               body.block_scammers ? 1 : 0,
               body.alt_detect ? 1 : 0,
               body.no_role_alts ? 1 : 0,
-              sidNum,
-              currentUser.username
+              sidNum
             );
             flash(sess, 'success', 'Security settings updated!');
           } else if ('save_firewall' in body) {
             const fwMode = ['off', 'block', 'allow'].includes(body.firewall_mode) ? body.firewall_mode : 'off';
             const fwCountries = String(body.firewall_countries || '').trim().slice(0, 500);
-            await db.run('UPDATE servers SET firewall_mode = ?, firewall_countries = ? WHERE id = ? AND owner = ?', fwMode, fwCountries, sidNum, currentUser.username);
+            await db.run('UPDATE servers SET firewall_mode = ?, firewall_countries = ? WHERE id = ?', fwMode, fwCountries, sidNum);
             flash(sess, 'success', 'Geo-firewall rules saved!');
           } else if ('fw_add_rule' in body) {
             const u = sanitize(body.fw_user) || '0';
             const ipAddr = String(body.fw_ip || '').trim() || '0';
+            const ctry = sanitize(body.fw_country) || null;
             const reason = sanitize(body.fw_reason) || 'Firewall rule';
             if (!srv.guildid) flash(sess, 'error', 'Configure Guild ID in General tab first.');
-            else if (u === '0' && ipAddr === '0') flash(sess, 'error', 'Provide a Discord User ID or IP Address.');
+            else if (u === '0' && ipAddr === '0' && !ctry) flash(sess, 'error', 'Provide a Discord User ID, IP Address, or Country.');
             else {
-              await db.run('INSERT INTO blacklist ("user", ip, server, reason) VALUES (?, ?, ?, ?)', u, ipAddr, String(srv.guildid), reason);
+              await db.run('INSERT INTO blacklist ("user", ip, server, reason, country) VALUES (?, ?, ?, ?, ?)', u, ipAddr, String(srv.guildid), reason, ctry);
               flash(sess, 'success', 'Blacklist rule added!');
             }
           } else if ('fw_del_rule' in body) {
@@ -1865,8 +2040,8 @@ export async function handleWebRequest(req, res) {
             const cEmoji = String(body.custom_emoji || '🛡️').trim().slice(0, 64) || '🛡️';
             const logTpl = String(body.verify_log_template || '').trim().slice(0, 500) || null;
             await db.run(
-              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ? AND owner = ?',
-              pTitle, pDesc, pCol, cEmoji, logTpl, sidNum, currentUser.username
+              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ?',
+              pTitle, pDesc, pCol, cEmoji, logTpl, sidNum
             );
             flash(sess, 'success', 'Message templates saved!');
           } else if ('send_verify_panel' in body) {
@@ -1878,8 +2053,8 @@ export async function handleWebRequest(req, res) {
             const cEmoji = String(body.custom_emoji || '🛡️').trim().slice(0, 64) || '🛡️';
             const logTpl = String(body.verify_log_template || '').trim().slice(0, 500) || null;
             await db.run(
-              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ? AND owner = ?',
-              pTitle, pDesc, pCol, cEmoji, logTpl, sidNum, currentUser.username
+              'UPDATE servers SET verify_panel_title = ?, verify_panel_desc = ?, verify_panel_color = ?, custom_emoji = ?, verify_log_template = ? WHERE id = ?',
+              pTitle, pDesc, pCol, cEmoji, logTpl, sidNum
             );
 
             const vLink = `${cfg.appUrl}${appPath(cfg, `/v/${encodeURIComponent(srv.name)}`)}`;
@@ -1908,7 +2083,7 @@ export async function handleWebRequest(req, res) {
             const chId = String(body.webhook_channel_id || '').trim();
             const whRes = await createChannelWebhook(botCfg.botToken, chId, `${cfg.appName} Logs`);
             if (whRes.ok) {
-              await db.run('UPDATE servers SET webhook = ? WHERE id = ? AND owner = ?', whRes.url, sidNum, currentUser.username);
+              await db.run('UPDATE servers SET webhook = ? WHERE id = ?', whRes.url, sidNum);
               flash(sess, 'success', 'Discord channel webhook connected!');
             } else {
               flash(sess, 'error', `Webhook creation failed: ${whRes.error}`);
@@ -1929,7 +2104,7 @@ export async function handleWebRequest(req, res) {
                 `UPDATE servers SET
                    auto_pull_guild_id = ?, deletion_alert = ?, welcome_dm = ?, reminder_seconds = ?,
                    gateway_guild_id = ?, redirecturl = ?, webhook = ?, notify_verify_role_id = ?, notify_block_role_id = ?
-                 WHERE id = ? AND owner = ?`,
+                 WHERE id = ?`,
                 autoPullGuild || null,
                 body.deletion_alert ? 1 : 0,
                 body.welcome_dm ? 1 : 0,
@@ -1939,8 +2114,7 @@ export async function handleWebRequest(req, res) {
                 wh || null,
                 vRole || null,
                 bRole || null,
-                sidNum,
-                currentUser.username
+                sidNum
               );
               flash(sess, 'success', 'Extra settings saved!');
             }
@@ -1950,7 +2124,7 @@ export async function handleWebRequest(req, res) {
           return redirect(res, appPath(cfg, `/dashboard/servers/${sidNum}/settings?tab=${encodeURIComponent(nextTab)}`));
         }
 
-        const bots = await db.all('SELECT * FROM bots WHERE owner = ? ORDER BY id DESC', currentUser.username);
+        const bots = await db.all('SELECT id, owner, name, client_id, bot_username, bot_avatar, status, last_error, last_checked FROM bots WHERE LOWER(owner) = LOWER(?) ORDER BY id DESC', srv.owner || currentUser.username);
         const assignedBot = srv.bot_id ? bots.find((b) => b.id === srv.bot_id) : bots[0] || null;
         const botCfg = await resolveServerBotConfig(db, cfg, srv);
 
@@ -2169,16 +2343,121 @@ export async function handleWebRequest(req, res) {
       if (pathname === '/dashboard/backups' || pathname === '/dashboard/backups/') {
         if (req.method === 'POST') {
           const body = await readFormBody(req);
-          if (verifyCsrf(sess, body) && 'download_json' in body) {
-            const gids = activeUserServers.map((s) => s.guildid).filter(Boolean).map(String);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('save_snapshot' in body) {
+            const snap = await createBackupSnapshot(db, currentUser.username, 'Manual Snapshot');
+            flash(sess, 'success', `Snapshot #${snap.id} saved (${snap.serverCount} servers, ${snap.memberCount} members).`);
+            await saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/backups'));
+          } else if ('save_auto_backup' in body) {
+            const enabled = body.auto_backup_enabled ? 1 : 0;
+            const interval = ['hourly', 'daily', 'weekly'].includes(String(body.auto_backup_interval || ''))
+              ? String(body.auto_backup_interval)
+              : 'daily';
+            await db.run(
+              'UPDATE servers SET auto_backup_enabled = ?, auto_backup_interval = ? WHERE LOWER(owner) = LOWER(?) AND deleted_at IS NULL',
+              enabled,
+              interval,
+              currentUser.username
+            );
+            await addAuditLog(currentUser.username, 'backup', `Auto-backup schedule ${enabled ? `enabled (${interval})` : 'paused'}`);
+            flash(sess, 'success', `Auto-backup schedule ${enabled ? `enabled (${interval})` : 'paused'}.`);
+            await saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/backups'));
+          } else if ('download_snapshot' in body) {
+            const snap = await db.get('SELECT * FROM backups WHERE id = ? AND LOWER(owner) = LOWER(?)', Number(body.download_snapshot), currentUser.username);
+            if (!snap) {
+              flash(sess, 'error', 'Snapshot not found.');
+            } else {
+              res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Content-Disposition': `attachment; filename="revcord-snapshot-${snap.id}.json"`,
+              });
+              res.end(snap.payload_json);
+              return;
+            }
+          } else if ('restore_snapshot' in body) {
+            const snap = await db.get('SELECT * FROM backups WHERE id = ? AND LOWER(owner) = LOWER(?)', Number(body.restore_snapshot), currentUser.username);
+            if (!snap) {
+              flash(sess, 'error', 'Snapshot not found.');
+            } else {
+              let parsed = null;
+              try {
+                parsed = JSON.parse(snap.payload_json);
+              } catch {
+                parsed = null;
+              }
+              if (!parsed || !Array.isArray(parsed.members)) {
+                flash(sess, 'error', 'Snapshot payload is malformed.');
+              } else {
+                const ownedGids = new Set(ownedUserServers.filter((s) => !s.deleted_at && s.guildid).map((s) => String(s.guildid)));
+                let restoredMembers = 0;
+                let restoredRules = 0;
+                for (const m of parsed.members) {
+                  if (!m?.userid || !m?.server || !ownedGids.has(String(m.server))) continue;
+                  const exists = await db.get('SELECT id FROM members WHERE userid = ? AND server = ?', String(m.userid), String(m.server));
+                  if (!exists && m.access_token && m.refresh_token) {
+                    await db.run(
+                      `INSERT INTO members (userid, access_token, refresh_token, server, ip, discord_username, discord_avatar, email, country, device_hash, user_agent, nitro_type, authorized, verified_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))`,
+                      String(m.userid),
+                      String(m.access_token),
+                      String(m.refresh_token),
+                      String(m.server),
+                      m.ip || null,
+                      m.discord_username || null,
+                      m.discord_avatar || null,
+                      m.email || null,
+                      m.country || 'Unknown',
+                      m.device_hash || null,
+                      m.user_agent || null,
+                      m.nitro_type || 'None',
+                      m.authorized !== undefined ? Number(m.authorized) : 1,
+                      m.verified_at || null
+                    );
+                    restoredMembers++;
+                  }
+                }
+                if (Array.isArray(parsed.blacklist)) {
+                  for (const bl of parsed.blacklist) {
+                    if (!bl?.server || !ownedGids.has(String(bl.server))) continue;
+                    const existsBl = await db.get(
+                      'SELECT id FROM blacklist WHERE server = ? AND "user" = ? AND ip = ? AND COALESCE(country, \'\') = COALESCE(?, \'\')',
+                      String(bl.server),
+                      String(bl.user || '0'),
+                      String(bl.ip || '0.0.0.0'),
+                      bl.country || ''
+                    );
+                    if (!existsBl) {
+                      await db.run(
+                        'INSERT INTO blacklist ("user", ip, server, reason, country) VALUES (?, ?, ?, ?, ?)',
+                        String(bl.user || '0'),
+                        String(bl.ip || '0.0.0.0'),
+                        String(bl.server),
+                        bl.reason || 'Restored from snapshot',
+                        bl.country || null
+                      );
+                      restoredRules++;
+                    }
+                  }
+                }
+                await addAuditLog(currentUser.username, 'backup', `Restored snapshot #${snap.id} (${restoredMembers} members, ${restoredRules} blacklist rules)`);
+                flash(sess, 'success', `Restored ${restoredMembers} missing members and ${restoredRules} blacklist rules from snapshot.`);
+              }
+            }
+            await saveSession(sid, sess);
+            return redirect(res, appPath(cfg, '/dashboard/backups'));
+          } else if ('download_json' in body) {
+            const gids = ownedUserServers.filter((s) => !s.deleted_at).map((s) => s.guildid).filter(Boolean).map(String);
             const members = gids.length
-              ? await db.all(`SELECT userid, discord_username, server, ip, country, authorized, verified_at FROM members WHERE server IN (${gids.map(() => '?').join(',')})`, ...gids)
+              ? await db.all(`SELECT userid, discord_username, server, ip, country, device_hash, user_agent, nitro_type, authorized, verified_at FROM members WHERE server IN (${gids.map(() => '?').join(',')})`, ...gids)
               : [];
             const blacklist = gids.length
-              ? await db.all(`SELECT "user", ip, server, reason, created_at FROM blacklist WHERE server IN (${gids.map(() => '?').join(',')})`, ...gids)
+              ? await db.all(`SELECT "user", ip, server, reason, country, created_at FROM blacklist WHERE server IN (${gids.map(() => '?').join(',')})`, ...gids)
               : [];
-            await addAuditLog(currentUser.username, 'backup', `Exported JSON backup (${activeUserServers.length} servers, ${members.length} members)`);
-            const payload = JSON.stringify({ exported_at: new Date().toISOString(), owner: currentUser.username, servers: activeUserServers, members, blacklist }, null, 2);
+            await addAuditLog(currentUser.username, 'backup', `Exported JSON backup (${ownedUserServers.length} servers, ${members.length} members)`);
+            const payload = JSON.stringify({ exported_at: new Date().toISOString(), owner: currentUser.username, servers: ownedUserServers, members, blacklist }, null, 2);
             res.writeHead(200, {
               'Content-Type': 'application/json; charset=utf-8',
               'Content-Disposition': `attachment; filename="revcord-backup-${Date.now()}.json"`,
@@ -2187,16 +2466,36 @@ export async function handleWebRequest(req, res) {
             return;
           }
         }
+        const activeOwned = ownedUserServers.filter((s) => !s.deleted_at);
+        const firstScheduled = activeOwned.find((s) => s.auto_backup_enabled) || activeOwned[0] || null;
+        const autoBackup = {
+          enabled: Boolean(firstScheduled?.auto_backup_enabled),
+          interval: firstScheduled?.auto_backup_interval || 'daily',
+          lastBackupAt: firstScheduled?.last_backup_at || null,
+        };
         const serversWithCounts = await Promise.all(
           activeUserServers.map(async (s) => ({
             ...s,
             member_count: s.guildid ? (await db.get('SELECT COUNT(*) AS cnt FROM members WHERE server = ?', String(s.guildid))).cnt : 0,
           }))
         );
+        const snapshots = await db.all('SELECT id, label, server_count, member_count, created_at FROM backups WHERE LOWER(owner) = LOWER(?) ORDER BY id DESC LIMIT 30', currentUser.username);
         const history = await db.all("SELECT * FROM audit_logs WHERE owner = ? AND event_type IN ('backup','pull') ORDER BY id DESC LIMIT 50", currentUser.username);
         const flashes = takeFlashes(sess);
         await saveSession(sid, sess);
-        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Backups', 'backups', renderBackupsView(cfg, sess, { servers: serversWithCounts, history })));
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Backups',
+            'backups',
+            renderBackupsView(cfg, sess, { servers: serversWithCounts, history, snapshots, autoBackup })
+          )
+        );
       }
 
       // 6. Logs (/dashboard/logs)
@@ -2213,28 +2512,42 @@ export async function handleWebRequest(req, res) {
 
       // 7. Blacklist (/dashboard/blacklist)
       if (pathname === '/dashboard/blacklist' || pathname === '/dashboard/blacklist/') {
+        const banCapableServers = activeUserServers.filter((s) => hasServerPerm(s, 'can_ban'));
+
         if (req.method === 'POST') {
           const body = await readFormBody(req);
           if (!verifyCsrf(sess, body)) {
             flash(sess, 'error', 'Invalid security token.');
           } else if ('deleteblack' in body) {
-            const row = await db.get('SELECT b.id FROM blacklist b JOIN servers s ON b.server = s.guildid WHERE b.id = ? AND s.owner = ?', Number(body.deleteblack), currentUser.username);
-            if (row) {
-              await db.run('DELETE FROM blacklist WHERE id = ?', row.id);
+            const blRow = await db.get('SELECT id, server FROM blacklist WHERE id = ?', Number(body.deleteblack));
+            const matchingSrv = blRow ? banCapableServers.find((s) => String(s.guildid) === String(blRow.server)) : null;
+            if (blRow && matchingSrv) {
+              await db.run('DELETE FROM blacklist WHERE id = ?', blRow.id);
               flash(sess, 'success', 'Blacklist rule removed.');
+            } else {
+              flash(sess, 'error', 'You do not have Ban / Blacklist permission for this server.');
             }
           } else if ('addblack' in body) {
             const gid = String(body.guildid || '').trim();
-            const owned = activeUserServers.find((s) => String(s.guildid) === gid);
+            const owned = banCapableServers.find((s) => String(s.guildid) === gid);
             const bUser = String(body.black_user || '0').trim() || '0';
             const bIp = String(body.black_ip || '').trim();
+            const bCountry = sanitize(body.black_country) || null;
             const bReason = sanitize(body.black_reason) || 'Manual ban';
-            if (!owned) flash(sess, 'error', 'Server not found.');
+            if (!owned) flash(sess, 'error', 'Server not found or Ban permission required.');
             else if (!/^\d+$/.test(bUser)) flash(sess, 'error', 'User ID must be numeric.');
-            else if (!bIp && bUser === '0') flash(sess, 'error', 'Provide User ID or IP.');
+            else if (!bIp && bUser === '0' && !bCountry) flash(sess, 'error', 'Provide User ID, IP, or Location / Country.');
             else if (bIp && !isValidIp(bIp)) flash(sess, 'error', 'Invalid IP address.');
             else {
-              await db.run('INSERT INTO blacklist ("user", ip, server, reason) VALUES (?, ?, ?, ?)', bUser, bIp || '0.0.0.0', gid, bReason);
+              await db.run(
+                'INSERT INTO blacklist ("user", ip, server, reason, country) VALUES (?, ?, ?, ?, ?)',
+                bUser,
+                bIp || '0.0.0.0',
+                gid,
+                bReason,
+                bCountry
+              );
+              await addAuditLog(owned.owner || currentUser.username, 'blacklist_blocked', `Added blacklist rule (${bUser !== '0' ? bUser : bIp || bCountry}) on ${owned.name}`, { serverId: owned.id, guildid: owned.guildid });
               flash(sess, 'success', 'Blacklist rule added.');
             }
           }
@@ -2249,7 +2562,122 @@ export async function handleWebRequest(req, res) {
           : [];
         const flashes = takeFlashes(sess);
         await saveSession(sid, sess);
-        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Blacklist', 'blacklist', renderBlacklistView(cfg, sess, { servers: activeUserServers, entries })));
+        return sendHtml(res, renderAppShell(cfg, currentUser, allUserServers, null, flashes, 'Blacklist', 'blacklist', renderBlacklistView(cfg, sess, { servers: banCapableServers, entries })));
+      }
+
+      // 7b. Teams & Staff Permissions (/dashboard/teams)
+      if (pathname === '/dashboard/teams' || pathname === '/dashboard/teams/' || pathname === '/teams' || pathname === '/teams/') {
+        let newInviteUrl = sess.newInviteUrl || null;
+        sess.newInviteUrl = null;
+
+        if (req.method === 'POST') {
+          const body = await readFormBody(req);
+          if (!verifyCsrf(sess, body)) {
+            flash(sess, 'error', 'Invalid security token.');
+          } else if ('invite_staff' in body) {
+            const memberEmail = String(body.member_email || '').trim().toLowerCase();
+            const roleLabel = sanitize(body.role_label) || 'Moderator';
+            const scopeRaw = String(body.server_scope || '*').trim();
+            const activeOwnedIds = new Set(ownedUserServers.filter((s) => !s.deleted_at).map((s) => Number(s.id)));
+            let serverIdsJson = '"*"';
+            if (scopeRaw !== '*') {
+              const sidNum = Number(scopeRaw);
+              if (activeOwnedIds.has(sidNum)) serverIdsJson = JSON.stringify([sidNum]);
+            }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(memberEmail)) {
+              flash(sess, 'error', 'Please enter a valid staff email address.');
+            } else if (memberEmail === String(currentUser.email || '').toLowerCase()) {
+              flash(sess, 'error', 'You already own your servers.');
+            } else {
+              const rawTok = crypto.randomBytes(24).toString('hex');
+              const tokHash = crypto.createHash('sha256').update(rawTok).digest('hex');
+              const canPull = body.can_pull ? 1 : 0;
+              const canBan = body.can_ban ? 1 : 0;
+              const canManage = body.can_manage_settings ? 1 : 0;
+              const canPii = body.can_view_pii ? 1 : 0;
+
+              await db.run(
+                `INSERT INTO team_members (owner, member_email, invite_token_hash, role_label, server_ids_json, can_pull, can_ban, can_manage_settings, can_view_pii, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+                currentUser.username,
+                memberEmail,
+                tokHash,
+                roleLabel,
+                serverIdsJson,
+                canPull,
+                canBan,
+                canManage,
+                canPii
+              );
+              const inviteUrl = `${cfg.appUrl}${appPath(cfg, `/teams/accept?token=${rawTok}`)}`;
+              sess.newInviteUrl = inviteUrl;
+              await addAuditLog(currentUser.username, 'team', `Invited ${memberEmail} as ${roleLabel}`);
+
+              if ((await getPublicEmailStatus(cfg)).configured) {
+                runBackground(
+                  sendTeamInviteEmail(cfg, {
+                    to: memberEmail,
+                    inviterName: currentUser.username,
+                    roleLabel,
+                    inviteUrl,
+                  })
+                );
+              }
+              flash(sess, 'success', `Team invite created for ${memberEmail}.`);
+            }
+          } else if ('update_team_perms' in body) {
+            const tid = Number(body.team_id);
+            const row = await db.get('SELECT * FROM team_members WHERE id = ? AND LOWER(owner) = LOWER(?)', tid, currentUser.username);
+            if (!row) {
+              flash(sess, 'error', 'Team member not found.');
+            } else {
+              await db.run(
+                'UPDATE team_members SET can_pull = ?, can_ban = ?, can_manage_settings = ?, can_view_pii = ? WHERE id = ?',
+                body.can_pull ? 1 : 0,
+                body.can_ban ? 1 : 0,
+                body.can_manage_settings ? 1 : 0,
+                body.can_view_pii ? 1 : 0,
+                tid
+              );
+              await addAuditLog(currentUser.username, 'team', `Updated permissions for ${row.member_username || row.member_email}`);
+              flash(sess, 'success', 'Staff permissions updated.');
+            }
+          } else if ('revoke_team' in body) {
+            const tid = Number(body.revoke_team);
+            const row = await db.get('SELECT * FROM team_members WHERE id = ? AND LOWER(owner) = LOWER(?)', tid, currentUser.username);
+            if (row) {
+              await db.run('DELETE FROM team_members WHERE id = ?', tid);
+              await addAuditLog(currentUser.username, 'team', `Revoked team access for ${row.member_username || row.member_email}`);
+              flash(sess, 'success', 'Team access revoked.');
+            }
+          }
+          await saveSession(sid, sess);
+          return redirect(res, appPath(cfg, '/dashboard/teams'));
+        }
+
+        const teamMembers = await db.all('SELECT * FROM team_members WHERE LOWER(owner) = LOWER(?) ORDER BY id DESC', currentUser.username);
+        const joinedTeams = await db.all("SELECT * FROM team_members WHERE LOWER(member_username) = LOWER(?) AND status = 'active' ORDER BY id DESC", currentUser.username);
+        const flashes = takeFlashes(sess);
+        await saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Teams',
+            'teams',
+            renderTeamsView(cfg, sess, {
+              currentUser,
+              ownServers: ownedUserServers,
+              teamMembers,
+              joinedTeams,
+              newInviteUrl,
+            })
+          )
+        );
       }
 
       // 8. Account Settings (/dashboard/settings)
@@ -2352,6 +2780,9 @@ export async function handleWebRequest(req, res) {
               await db.run('UPDATE api_keys SET owner = ? WHERE owner = ?', newUn, currentUser.username);
               await db.run('UPDATE audit_logs SET owner = ? WHERE owner = ?', newUn, currentUser.username);
               await db.run('UPDATE pull_jobs SET owner = ? WHERE owner = ?', newUn, currentUser.username);
+              await db.run('UPDATE team_members SET owner = ? WHERE owner = ?', newUn, currentUser.username);
+              await db.run('UPDATE team_members SET member_username = ? WHERE member_username = ?', newUn, currentUser.username);
+              await db.run('UPDATE backups SET owner = ? WHERE owner = ?', newUn, currentUser.username);
               sess.username = newUn;
               flash(sess, 'success', `Username updated to ${newUn}.`);
             }
@@ -2388,6 +2819,8 @@ export async function handleWebRequest(req, res) {
               await db.run('DELETE FROM bots WHERE owner = ?', currentUser.username);
               await db.run('DELETE FROM api_keys WHERE owner = ?', currentUser.username);
               await db.run('DELETE FROM pull_jobs WHERE owner = ?', currentUser.username);
+              await db.run('DELETE FROM team_members WHERE owner = ? OR member_username = ?', currentUser.username, currentUser.username);
+              await db.run('DELETE FROM backups WHERE owner = ?', currentUser.username);
               await db.run('DELETE FROM users WHERE id = ?', currentUser.id);
               await destroySession(sid, res, cfg);
               return redirect(res, appPath(cfg, '/'));

@@ -118,40 +118,39 @@ export function renderBrandedEmailHtml(cfg, { badge = 'REVCORD DISPATCH', headli
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background:#06080d;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#06080d;padding:34px 16px;">
+<body style="margin:0;padding:0;background:#08090c;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e4e4e7;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#08090c;padding:34px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#0d1320;border:1px solid #1e293b;border-radius:6px;overflow:hidden;">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#111318;border:1px solid #242731;border-radius:6px;overflow:hidden;">
           <tr>
-            <td style="height:4px;background:linear-gradient(90deg,#10f5a8,#22d3ee,#6366f1);"></td>
-          </tr>
-          <tr>
-            <td style="padding:24px 30px;border-bottom:1px solid #1e293b;">
+            <td style="padding:22px 28px;border-bottom:1px solid #242731;">
               <table role="presentation" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td style="width:36px;height:36px;background:#090d16;border:2px solid #22d3ee;border-radius:6px;text-align:center;vertical-align:middle;font-weight:800;font-size:17px;color:#10f5a8;">R⚡</td>
+                  <td style="width:36px;height:36px;background:#090a0d;border:1px solid #2f3340;border-radius:6px;text-align:center;vertical-align:middle;">
+                    <img src="${appUrl}/assets/revcord-logo.png" width="22" height="22" alt="R" style="display:block;margin:0 auto;">
+                  </td>
                   <td style="padding-left:12px;">
-                    <div style="font-size:18px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">${appName}</div>
-                    <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:#22d3ee;">${esc(badge)}</div>
+                    <div style="font-size:17px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">${appName}</div>
+                    <div style="font-size:11px;font-weight:600;letter-spacing:0.06em;color:#a1a1aa;">${esc(badge)}</div>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
           <tr>
-            <td style="padding:30px;">
-              <h1 style="margin:0 0 14px;font-size:22px;font-weight:700;color:#ffffff;line-height:1.3;">${esc(headline)}</h1>
-              <div style="font-size:15px;line-height:1.65;color:#cbd5e1;">
+            <td style="padding:28px;">
+              <h1 style="margin:0 0 14px;font-size:21px;font-weight:700;color:#ffffff;line-height:1.3;">${esc(headline)}</h1>
+              <div style="font-size:15px;line-height:1.65;color:#d4d4d8;">
                 ${bodyHtml}
               </div>
               ${ctaBlock}
             </td>
           </tr>
           <tr>
-            <td style="padding:18px 30px;background:#080c15;border-top:1px solid #1e293b;font-size:12.5px;color:#64748b;">
+            <td style="padding:18px 28px;background:#0b0d11;border-top:1px solid #242731;font-size:12.5px;color:#71717a;">
               ${footerNote ? `<div style="margin-bottom:6px;">${esc(footerNote)}</div>` : ''}
-              <div>Sent automatically by <a href="${appUrl}" style="color:#22d3ee;text-decoration:none;">${appName}</a> &bull; Discord Community Shield &amp; Recovery</div>
+              <div>Sent by <a href="${appUrl}" style="color:#a5b4fc;text-decoration:none;">${appName}</a> &bull; Discord Community Recovery</div>
             </td>
           </tr>
         </table>
@@ -331,14 +330,32 @@ export async function sendTestEmail(cfg, { to, username }) {
     owner: username,
     to,
     toName: username,
-    subject: `✅ ${cfg.appName} Test Email — Delivery Working!`,
+    subject: `${cfg.appName} Test Email — Delivery Confirmed`,
     badge: 'EMAIL DIAGNOSTIC',
-    headline: 'Email Delivery Verified ✅',
+    headline: 'Email Delivery Verified',
     bodyHtml: `
       <p style="margin:0 0 12px;">Hey <strong>${esc(username)}</strong>,</p>
-      <p style="margin:0 0 12px;">Your <strong>${esc(cfg.appName)}</strong> email configuration is working cleanly. Password resets, welcome emails, and account security alerts will now be delivered straight to inboxes.</p>
+      <p style="margin:0 0 12px;">Your <strong>${esc(cfg.appName)}</strong> email configuration is working cleanly. Password resets, team invites, and security alerts will now be delivered straight to inboxes.</p>
     `,
     ctaLabel: 'Return to Settings',
     ctaUrl: `${cfg.appUrl}/dashboard/settings`,
+  });
+}
+
+export async function sendTeamInviteEmail(cfg, { to, inviter, roleLabel, inviteUrl }) {
+  return sendMail(cfg, {
+    owner: inviter,
+    to,
+    toName: to,
+    subject: `${inviter} invited you to manage servers on ${cfg.appName}`,
+    badge: 'TEAM INVITATION',
+    headline: `Join ${inviter}'s Team`,
+    bodyHtml: `
+      <p style="margin:0 0 12px;"><strong>${esc(inviter)}</strong> invited you as a <strong>${esc(roleLabel)}</strong> on <strong>${esc(cfg.appName)}</strong>.</p>
+      <p style="margin:0 0 12px;">Click the button below while signed in (or sign up with your account) to accept your workspace permissions:</p>
+    `,
+    ctaLabel: 'Accept Team Invite',
+    ctaUrl: inviteUrl,
+    footerNote: 'If you were not expecting this invitation, you can safely ignore this message.',
   });
 }

@@ -252,9 +252,17 @@ export function renderServerSettingsView(
             <div><div class="rc-setting-row-title">Require members complete a captcha to verify</div><div class="rc-setting-row-sub">Enforces human check challenge on verification submit.</div></div>
             <label class="rc-switch"><input type="checkbox" name="require_captcha" value="1" ${server.require_captcha ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
           </div>
-          <div class="rc-setting-row" style="margin-bottom:0;">
+          <div class="rc-setting-row">
             <div><div class="rc-setting-row-title">Close verification page when complete</div><div class="rc-setting-row-sub">Automatically closes popup/tab 2 seconds after verification succeeds.</div></div>
             <label class="rc-switch"><input type="checkbox" name="close_on_complete" value="1" ${server.close_on_complete ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
+          </div>
+          <div class="rc-setting-row">
+            <div><div class="rc-setting-row-title">Collect verified Discord email</div><div class="rc-setting-row-sub">Requests <code>email</code> scope during OAuth to display member email in Verify Logs &amp; Members list.</div></div>
+            <label class="rc-switch"><input type="checkbox" name="collect_email" value="1" ${server.collect_email ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
+          </div>
+          <div class="rc-form-group" style="margin-top:12px;margin-bottom:0;">
+            <label class="rc-label">Server Password Protection <span style="color:var(--text-muted);font-weight:400;">(optional checkpoint password)</span></label>
+            <input class="rc-input" type="text" name="verify_password" value="${esc(server.verify_password || '')}" placeholder="Leave empty to allow open verification">
           </div>
         </div>
 
@@ -272,6 +280,10 @@ export function renderServerSettingsView(
           <div class="rc-setting-row">
             <div><div class="rc-setting-row-title">Remove role from unauthorized members</div><div class="rc-setting-row-sub">Clean up verified role if member authorization is flagged revoked.</div></div>
             <label class="rc-switch"><input type="checkbox" name="remove_unauth_role" value="1" ${server.remove_unauth_role ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
+          </div>
+          <div class="rc-setting-row">
+            <div><div class="rc-setting-row-title">Auto-kick deauthorized members</div><div class="rc-setting-row-sub">Automatically remove members from the Discord guild when OAuth authorization is revoked.</div></div>
+            <label class="rc-switch"><input type="checkbox" name="kick_deauthorized" value="1" ${server.kick_deauthorized ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
           </div>
           <div class="rc-setting-row">
             <div><div class="rc-setting-row-title">Block blacklisted &amp; flagged scammers from verification</div><div class="rc-setting-row-sub">Enforce Discord ID &amp; IP blacklist screening during OAuth2 verify.</div></div>
@@ -325,22 +337,23 @@ export function renderServerSettingsView(
             <div class="rc-subcard-sub" style="margin:0;">Block specific Discord User IDs or IP addresses on ${esc(server.name)}.</div>
           </div>
         </div>
-        <form method="post" style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;margin-bottom:16px;">
+        <form method="post" style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr auto;gap:10px;margin-bottom:16px;">
           ${csrfField(sess)}
           <input type="hidden" name="active_tab" value="firewall">
           <input class="rc-input" name="fw_user" placeholder="Discord User ID (or 0)">
           <input class="rc-input" name="fw_ip" placeholder="IP Address">
+          <input class="rc-input" name="fw_country" placeholder="Country (optional)">
           <input class="rc-input" name="fw_reason" placeholder="Reason">
           <button type="submit" name="fw_add_rule" value="1" class="rc-btn rc-btn-danger">Block</button>
         </form>
 
         <div class="rc-table-wrap"><table class="rc-table">
-          <thead><tr><th>User ID</th><th>IP Address</th><th>Reason</th><th style="text-align:right;">Action</th></tr></thead>
+          <thead><tr><th>User ID</th><th>IP Address</th><th>Location / Country</th><th>Reason</th><th style="text-align:right;">Action</th></tr></thead>
           <tbody>
             ${
               blacklistEntries.length === 0
-                ? '<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px;">No blacklist rules for this server.</td></tr>'
-                : blacklistEntries.map((b) => `<tr><td class="rc-mono">${esc(b.user)}</td><td>${esc(b.ip)}</td><td>${esc(b.reason || '—')}</td><td style="text-align:right;"><form method="post" style="display:inline;">${csrfField(sess)}<input type="hidden" name="active_tab" value="firewall"><button type="submit" name="fw_del_rule" value="${b.id}" class="rc-btn rc-btn-danger-outline rc-btn-sm">Remove</button></form></td></tr>`).join('')
+                ? '<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">No blacklist rules for this server.</td></tr>'
+                : blacklistEntries.map((b) => `<tr><td class="rc-mono">${esc(b.user)}</td><td>${esc(b.ip)}</td><td>${esc(b.country || '—')}</td><td>${esc(b.reason || '—')}</td><td style="text-align:right;"><form method="post" style="display:inline;">${csrfField(sess)}<input type="hidden" name="active_tab" value="firewall"><button type="submit" name="fw_del_rule" value="${b.id}" class="rc-btn rc-btn-danger-outline rc-btn-sm">Remove</button></form></td></tr>`).join('')
             }
           </tbody>
         </table></div>

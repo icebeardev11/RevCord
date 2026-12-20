@@ -1,4 +1,5 @@
 import { esc, csrfField, isValidHttpUrl } from './security.mjs';
+import { renderLandingPageView } from './landing-views.mjs';
 
 export function appPath(cfg, rel = '/') {
   const clean = '/' + String(rel || '').replace(/^\/+/, '');
@@ -38,63 +39,7 @@ function recaptchaHead(cfg, action) {
 }
 
 export function renderLandingPage(cfg, stats, currentUser) {
-  return `<!DOCTYPE html>
-<html lang="en" data-theme="dark">
-${pageHead(cfg, 'Discord Community Shield & Member Recovery')}
-<body>
-  <nav class="rc-public-nav">
-    <div class="rc-container" style="height:68px;display:flex;align-items:center;justify-content:space-between;gap:16px;">
-      <a href="${esc(appPath(cfg, '/'))}" class="rc-brand-lockup">
-        <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" alt="${esc(cfg.appName)}" class="rc-logo-mark">
-        <span>${esc(cfg.appName)}</span>
-      </a>
-      <div style="display:flex;align-items:center;gap:18px;font-size:14.5px;">
-        <a href="#features" style="color:var(--text-secondary);">Features</a>
-        <a href="${esc(appPath(cfg, '/terms/'))}" style="color:var(--text-secondary);">Terms &amp; Privacy</a>
-        ${
-          currentUser
-            ? `<a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-btn rc-btn-primary">Open Dashboard</a>`
-            : `<a href="${esc(appPath(cfg, '/login/'))}" class="rc-btn rc-btn-ghost">Sign In</a>
-               <a href="${esc(appPath(cfg, '/register/'))}" class="rc-btn rc-btn-primary">Get Started</a>`
-        }
-      </div>
-    </div>
-  </nav>
-
-  <main class="rc-container" style="padding:72px 28px 84px;">
-    <section style="text-align:center;max-width:760px;margin:0 auto 60px;">
-      <h1 style="font-size:clamp(34px,5vw,54px);font-weight:800;letter-spacing:-0.03em;line-height:1.1;margin:0 0 18px;">
-        Verify, Protect &amp; Restore Your Discord Server
-      </h1>
-      <p style="color:var(--text-secondary);font-size:17px;margin:0 0 30px;">
-        Back up verified Discord members via official OAuth2, block VPNs and raiders in real time, and restore your community with one click or <code>/pull</code>.
-      </p>
-      <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:12px;">
-        <a href="${esc(appPath(cfg, currentUser ? '/dashboard' : '/register/'))}" class="rc-btn rc-btn-primary rc-btn-lg">${currentUser ? 'Open Dashboard' : 'Get Started'}</a>
-        ${cfg.discordInvite ? `<a href="${esc(cfg.discordInvite)}" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost rc-btn-lg"><i class="fab fa-discord"></i> Add Bot</a>` : ''}
-        <a href="${esc(appPath(cfg, '/login/'))}" class="rc-btn rc-btn-ghost rc-btn-lg">Sign In</a>
-      </div>
-    </section>
-
-    <section class="rc-stat-row" style="margin-bottom:28px;">
-      <div class="rc-metric-card"><div class="rc-metric-top"><span>Protected Servers</span><span class="rc-metric-ico"><i class="fas fa-server"></i></span></div><div class="rc-metric-num">${stats.servers.toLocaleString()}</div></div>
-      <div class="rc-metric-card"><div class="rc-metric-top"><span>Registered Owners</span><span class="rc-metric-ico"><i class="fas fa-user-shield"></i></span></div><div class="rc-metric-num">${stats.users.toLocaleString()}</div></div>
-      <div class="rc-metric-card"><div class="rc-metric-top"><span>Stored Members</span><span class="rc-metric-ico"><i class="fas fa-users"></i></span></div><div class="rc-metric-num">${stats.members.toLocaleString()}</div></div>
-    </section>
-
-    <section id="features" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px;">
-      <div class="rc-card"><h3 style="margin:0 0 8px;font-size:16px;"><i class="fas fa-key" style="color:var(--accent-blue);margin-right:8px;"></i>OAuth2 Member Vault</h3><p style="margin:0;color:var(--text-secondary);font-size:14px;">Automatically stores and refreshes <code>guilds.join</code> tokens with cross-server migration.</p></div>
-      <div class="rc-card"><h3 style="margin:0 0 8px;font-size:16px;"><i class="fas fa-shield-alt" style="color:var(--accent-emerald);margin-right:8px;"></i>Anti-VPN &amp; Blacklist</h3><p style="margin:0;color:var(--text-secondary);font-size:14px;">Detect VPN/proxy users and enforce per-server Discord ID &amp; IP blacklists automatically.</p></div>
-      <div class="rc-card"><h3 style="margin:0 0 8px;font-size:16px;"><i class="fas fa-robot" style="color:#818cf8;margin-right:8px;"></i>Multi-Bot Health Checks</h3><p style="margin:0;color:var(--text-secondary);font-size:14px;">Bind bots per server, test live Discord API connectivity, and run <code>/pull</code> or <code>/status</code>.</p></div>
-      <div class="rc-card"><h3 style="margin:0 0 8px;font-size:16px;"><i class="fas fa-envelope" style="color:#a5b4fc;margin-right:8px;"></i>Email Alerts &amp; REST API</h3><p style="margin:0;color:var(--text-secondary);font-size:14px;">Configure SMTP, Resend, or Mailjet emails alongside scoped API keys and TOTP 2FA.</p></div>
-    </section>
-  </main>
-
-  <footer style="border-top:1px solid var(--border-subtle);padding:22px 28px;text-align:center;color:var(--text-muted);font-size:13.5px;">
-    &copy; ${new Date().getFullYear()} ${esc(cfg.appName)} &bull; <a href="${esc(appPath(cfg, '/terms/'))}">Terms &amp; Privacy</a>
-  </footer>
-</body>
-</html>`;
+  return renderLandingPageView(cfg, stats, currentUser);
 }
 
 export function renderTermsPage(cfg) {
@@ -102,7 +47,7 @@ export function renderTermsPage(cfg) {
 <html lang="en" data-theme="dark">
 ${pageHead(cfg, 'Terms & Privacy')}
 <body>
-  <nav class="rc-public-nav"><div class="rc-container" style="height:68px;display:flex;align-items:center;justify-content:space-between;"><a href="${esc(appPath(cfg, '/'))}" class="rc-brand-lockup"><img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}"><span>${esc(cfg.appName)}</span></a><a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-btn rc-btn-ghost">Dashboard</a></div></nav>
+  <nav class="rc-public-nav"><div class="rc-container" style="height:68px;display:flex;align-items:center;justify-content:space-between;"><a href="${esc(appPath(cfg, '/'))}" class="rc-brand-lockup"><img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}"><span>${esc(cfg.appName)}</span></a><a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-btn rc-btn-ghost">Dashboard</a></div></nav>
   <main class="rc-container" style="padding:44px 28px;max-width:860px;">
     <div class="rc-card">
       <h1 style="margin:0 0 10px;font-size:24px;">Terms of Service &amp; Privacy Policy</h1>
@@ -143,7 +88,7 @@ ${pageHead(cfg, 'Sign In')}
 <body class="rc-auth-screen">
   <div class="rc-auth-box">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
-      <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}">
+      <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
     <h1 class="rc-auth-title">Sign In</h1>
@@ -186,7 +131,7 @@ ${pageHead(cfg, 'Sign In')}
   </div>
   <div style="position:fixed;bottom:18px;font-size:13px;color:var(--text-muted);">
     <a href="${esc(appPath(cfg, '/'))}" style="color:var(--text-secondary);background:var(--bg-card);border:1px solid var(--border-subtle);padding:8px 14px;border-radius:6px;display:inline-flex;align-items:center;gap:8px;">
-      <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" style="width:16px;height:16px;border-radius:4px;" alt="">
+      <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" style="width:16px;height:16px;" alt="">
       <span>${esc(cfg.appName)} &mdash; Home</span>
     </a>
   </div>
@@ -201,7 +146,7 @@ ${pageHead(cfg, 'Create Account', recaptchaHead(cfg, 'register'))}
 <body class="rc-auth-screen">
   <div class="rc-auth-box">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
-      <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}">
+      <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
     <h1 class="rc-auth-title">Create Account</h1>
@@ -237,7 +182,7 @@ ${pageHead(cfg, 'Reset Password', recaptchaHead(cfg, 'forgot'))}
 <body class="rc-auth-screen">
   <div class="rc-auth-box">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
-      <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}">
+      <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
     <h1 class="rc-auth-title">Reset Password</h1>
@@ -262,7 +207,7 @@ ${pageHead(cfg, 'Set New Password')}
 <body class="rc-auth-screen">
   <div class="rc-auth-box">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:18px;">
-      <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}">
+      <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
       <span style="font-size:18px;font-weight:700;">${esc(cfg.appName)}</span>
     </div>
     <h1 class="rc-auth-title">Set New Password</h1>
@@ -311,6 +256,8 @@ export function renderVerifyPage(
     discordOAuthUrl,
     allowActions,
     hasClientId,
+    passwordRequired = false,
+    passwordError = null,
   }
 ) {
   const alerts = {
@@ -322,13 +269,14 @@ export function renderVerifyPage(
     nobot: ['rc-alert-error', 'fa-exclamation-triangle', 'Bot token is not configured for this server yet.'],
     authfailed: ['rc-alert-error', 'fa-exclamation-triangle', 'Discord authentication failed. Please retry.'],
     joinfailed: ['rc-alert-error', 'fa-exclamation-triangle', 'Bot could not verify or add your account. Ensure the bot is in the server with Manage Roles / Invite permissions.'],
-    blacklisted: ['rc-alert-error', 'fa-ban', 'Your account or IP is blacklisted on this server.'],
+    blacklisted: ['rc-alert-error', 'fa-ban', 'Your account, IP, or location is blacklisted on this server.'],
     banned: ['rc-alert-error', 'fa-ban', 'This server has been suspended: ' + (bannedReason || 'Policy violation')],
     vpndetect: ['rc-alert-error', 'fa-shield-alt', 'VPN or Proxy detected. Please disable your VPN and try again.'],
     mobile_blocked: ['rc-alert-error', 'fa-wifi', 'Mobile carrier / wireless networks are blocked on this server.'],
     account_too_young: ['rc-alert-error', 'fa-clock', 'Your Discord account does not meet the minimum account age requirement for this server.'],
-    alt_blocked: ['rc-alert-error', 'fa-user-shield', 'Alternate / duplicate IP verification is blocked on this server.'],
+    alt_blocked: ['rc-alert-error', 'fa-user-shield', 'Alternate / duplicate IP or device verification is blocked on this server.'],
     country_blocked: ['rc-alert-error', 'fa-globe', 'Verification is restricted in your country by server firewall rules.'],
+    password_wrong: ['rc-alert-error', 'fa-lock', passwordError || 'Incorrect server password. Please try again.'],
     notauthed: ['rc-alert-error', 'fa-exclamation-triangle', 'Verify with Discord first before opting out.'],
     neveroptedin: ['rc-alert-info', 'fa-info-circle', 'You are not currently opted into this server.'],
     csrf: ['rc-alert-error', 'fa-exclamation-triangle', 'Security token expired. Refresh and try again.'],
@@ -359,25 +307,34 @@ ${pageHead(cfg, 'Verify in ' + serverTitle, refreshMeta)}
     <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;">${serverEmoji && !serverEmoji.startsWith('<') ? `${esc(serverEmoji)} ` : ''}${esc(serverTitle)}</h1>
     <p style="color:var(--text-secondary);font-size:14.5px;margin:0 0 22px;">${esc(verifyBio || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.')}</p>
     ${
-      allowActions
-        ? `<div style="display:flex;flex-direction:column;gap:10px;">
-            ${
-              requireCaptcha && discordOAuthUrl
-                ? `<label style="display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 14px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-canvas);cursor:pointer;font-size:14px;">
-                    <input id="rcHumanCheck" type="checkbox" style="width:17px;height:17px;accent-color:${esc(btnBg)};" onchange="var btn=document.getElementById('rcVerifyAuthBtn');if(btn){btn.style.pointerEvents=this.checked?'auto':'none';btn.style.opacity=this.checked?'1':'0.45';}">
-                    <span>I confirm I am human (required)</span>
-                  </label>`
-                : ''
-            }
-            ${
-              discordOAuthUrl
-                ? `<a id="rcVerifyAuthBtn" class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;${requireCaptcha ? 'pointer-events:none;opacity:0.45;' : ''}" href="${esc(discordOAuthUrl)}"><i class="fab fa-discord"></i> ${esc(btnLabel)}</a>`
-                : `<button class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;opacity:0.55;" disabled><i class="fab fa-discord"></i> ${esc(btnLabel)}</button>
-                   <div style="font-size:12.5px;color:var(--text-muted);">${!hasClientId ? 'Configure a Discord Bot in Dashboard -> Bots to activate live OAuth.' : 'Verification currently unavailable.'}</div>`
-            }
-            <form method="post">${csrfField(sess)}<button type="submit" name="optout" value="1" class="rc-btn rc-btn-danger-outline" style="width:100%;">Opt Out</button></form>
-          </div>`
-        : ''
+      allowActions && passwordRequired
+        ? `<form method="post" style="text-align:left;">
+            ${csrfField(sess)}
+            <div class="rc-form-group">
+              <label class="rc-label"><i class="fas fa-lock" style="margin-right:6px;"></i>Server Password</label>
+              <input class="rc-input" type="password" name="verify_password_input" placeholder="Enter server password to continue" required autofocus>
+            </div>
+            <button type="submit" name="unlock_verify" value="1" class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;">Unlock Verification</button>
+          </form>`
+        : allowActions
+          ? `<div style="display:flex;flex-direction:column;gap:10px;">
+              ${
+                requireCaptcha && discordOAuthUrl
+                  ? `<label style="display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 14px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-canvas);cursor:pointer;font-size:14px;">
+                      <input id="rcHumanCheck" type="checkbox" style="width:17px;height:17px;accent-color:${esc(btnBg)};" onchange="var btn=document.getElementById('rcVerifyAuthBtn');if(btn){btn.style.pointerEvents=this.checked?'auto':'none';btn.style.opacity=this.checked?'1':'0.45';}">
+                      <span>I confirm I am human (required)</span>
+                    </label>`
+                  : ''
+              }
+              ${
+                discordOAuthUrl
+                  ? `<a id="rcVerifyAuthBtn" class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;${requireCaptcha ? 'pointer-events:none;opacity:0.45;' : ''}" href="${esc(discordOAuthUrl)}"><i class="fab fa-discord"></i> ${esc(btnLabel)}</a>`
+                  : `<button class="rc-btn rc-btn-primary rc-btn-lg" style="background:${esc(btnBg)};width:100%;opacity:0.55;" disabled><i class="fab fa-discord"></i> ${esc(btnLabel)}</button>
+                     <div style="font-size:12.5px;color:var(--text-muted);">${!hasClientId ? 'Configure a Discord Bot in Dashboard -> Bots to activate live OAuth.' : 'Verification currently unavailable.'}</div>`
+              }
+              <form method="post">${csrfField(sess)}<button type="submit" name="optout" value="1" class="rc-btn rc-btn-danger-outline" style="width:100%;">Opt Out</button></form>
+            </div>`
+          : ''
     }
     ${
       parsedSocials.length > 0
@@ -421,7 +378,7 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
 
     <div class="rc-sidebar-top">
       <a href="${esc(appPath(cfg, '/dashboard'))}" class="rc-brand-lockup" title="${esc(cfg.appName)}">
-        <img src="${esc(appPath(cfg, '/assets/revcord-logo.svg'))}" class="rc-logo-mark" alt="${esc(cfg.appName)}">
+        <img src="${esc(appPath(cfg, '/assets/revcord-logo.png'))}" class="rc-logo-img" alt="${esc(cfg.appName)}">
         <span class="rc-hide-collapsed">${esc(cfg.appName)}</span>
       </a>
       <span class="rc-slash-sep rc-hide-collapsed">/</span>
@@ -481,6 +438,7 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
       <a class="rc-nav-link ${activeKey === 'backups' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/backups'))}"><i class="fas fa-database rc-nav-ico"></i><span class="rc-hide-collapsed">Backups</span></a>
       <a class="rc-nav-link ${activeKey === 'logs' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/logs'))}"><i class="fas fa-file-alt rc-nav-ico"></i><span class="rc-hide-collapsed">Logs</span></a>
       <a class="rc-nav-link ${activeKey === 'blacklist' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/blacklist'))}"><i class="fas fa-ban rc-nav-ico"></i><span class="rc-hide-collapsed">Blacklist</span></a>
+      <a class="rc-nav-link ${activeKey === 'teams' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/teams'))}"><i class="fas fa-users-cog rc-nav-ico"></i><span class="rc-hide-collapsed">Teams</span></a>
       <a class="rc-nav-link ${activeKey === 'settings' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/settings'))}"><i class="fas fa-cog rc-nav-ico"></i><span class="rc-hide-collapsed">Settings</span></a>
       <a class="rc-nav-link ${activeKey === 'developers' ? 'active' : ''}" href="${esc(appPath(cfg, '/dashboard/developers'))}"><i class="fas fa-code rc-nav-ico"></i><span class="rc-hide-collapsed">Developers</span></a>
       ${isAdmin ? `<a class="rc-nav-link ${activeKey === 'admin' ? 'active' : ''}" href="${esc(appPath(cfg, '/admin/'))}"><i class="fas fa-user-shield rc-nav-ico"></i><span class="rc-hide-collapsed">Admin Panel</span></a>` : ''}
@@ -582,8 +540,9 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
         <input id="rcPullDelayInput" class="rc-input" type="number" min="0" max="60" step="0.5" value="0" style="max-width:130px;text-align:center;" oninput="document.getElementById('rcPullDelaySlider').value=this.value">
         <span style="color:var(--text-secondary);font-size:14.5px;">seconds</span>
       </div>
-      <input id="rcPullDelaySlider" class="rc-slider" type="range" min="0" max="30" step="0.5" value="0" oninput="document.getElementById('rcPullDelayInput').value=this.value">
+      <input id="rcPullDelaySlider" class="rc-slider" type="range" min="0" max="30" step="0.5" value="0" oninput="document.getElementById('rcPullDelayInput').value=this.value;RevCord.updatePullEstimate()">
     </div>
+    <div id="rcPullEstLabel" style="font-size:12.5px;color:var(--text-muted);margin:-6px 0 12px;">Estimated rate: instant burst (respects Discord API limits)</div>
 
     <div style="display:flex;flex-direction:column;gap:10px;margin:16px 0;">
       <a id="rcPullInviteBtn" href="#" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost" style="width:100%;">
@@ -630,6 +589,8 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
       <a href="${esc(appPath(cfg, '/dashboard/backups'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-database"></i> Backups</a>
       <a href="${esc(appPath(cfg, '/dashboard/logs'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-file-alt"></i> Logs</a>
       <a href="${esc(appPath(cfg, '/dashboard/blacklist'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-ban"></i> Blacklist</a>
+      <a href="${esc(appPath(cfg, '/dashboard/teams'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-users-cog"></i> Team Access &amp; Staff</a>
+      <a href="${esc(appPath(cfg, '/tools/calculator'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-calculator"></i> Pull Time Calculator</a>
       <a href="${esc(appPath(cfg, '/dashboard/settings'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-cog"></i> Settings &amp; Email</a>
       <a href="${esc(appPath(cfg, '/dashboard/developers'))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-code"></i> Developers</a>
       ${activeServers.map((s) => `<a href="${esc(appPath(cfg, '/dashboard/members/' + s.id))}" class="rc-dropdown-item rc-cmd-item"><i class="fas fa-users"></i> Members: ${esc(s.name)}</a>`).join('')}
