@@ -371,7 +371,7 @@ $transactions = db_fetch_all(
     $username
 );
 
-render_dashboard_start('Member Marketplace', 'server-members', $user);
+render_dashboard_start('Member Marketplace', 'marketplace', $user);
 render_server_banner($username, $activeServer);
 ?>
 
