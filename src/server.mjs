@@ -1718,7 +1718,7 @@ export async function handleWebRequest(req, res) {
             (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
           FROM market_listings l
           LEFT JOIN servers s ON s.id = l.server_id
-          WHERE l.status = 'active'
+          WHERE l.status = 'active' AND s.deleted_at IS NULL
           ORDER BY l.id DESC
         `);
 
@@ -1748,7 +1748,7 @@ export async function handleWebRequest(req, res) {
              (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
            FROM market_listings l
            LEFT JOIN servers s ON s.id = l.server_id
-           WHERE l.id = ? AND l.status = 'active'`,
+           WHERE l.id = ? AND l.status = 'active' AND s.deleted_at IS NULL`,
           lid
         );
         if (!listing) {
@@ -3472,14 +3472,18 @@ export async function handleWebRequest(req, res) {
             const oid = Number(body.approve_market_order || 0);
             const order = await db.get("SELECT * FROM market_orders WHERE id = ? AND status = 'pending'", oid);
             if (order) {
-              await db.run("UPDATE market_orders SET status = 'approved', approved_at = datetime('now') WHERE id = ?", oid);
-              await db.run(
-                'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
-                Number(order.seller_net_usd || 0),
-                order.seller
-              );
-              await addAuditLog(order.seller, 'market', `Order #${oid} approved — credited $${Number(order.seller_net_usd).toFixed(2)} (after 13% fee)`);
-              flash(sess, 'success', `Order #${oid} approved! Credited $${Number(order.seller_net_usd).toFixed(2)} to ${order.seller} (kept $${Number(order.fee_usd).toFixed(2)} fee).`);
+              const upd = await db.run("UPDATE market_orders SET status = 'approved', approved_at = datetime('now') WHERE id = ? AND status = 'pending'", oid);
+              if (Number(upd?.changes || 0) === 1) {
+                await db.run(
+                  'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                  Number(order.seller_net_usd || 0),
+                  order.seller
+                );
+                await addAuditLog(order.seller, 'market', `Order #${oid} approved — credited $${Number(order.seller_net_usd).toFixed(2)} (after 13% fee)`);
+                flash(sess, 'success', `Order #${oid} approved! Credited $${Number(order.seller_net_usd).toFixed(2)} to ${order.seller} (kept $${Number(order.fee_usd).toFixed(2)} fee).`);
+              } else {
+                flash(sess, 'error', `Order #${oid} was already processed.`);
+              }
             }
           } else if ('reject_market_order' in body) {
             const oid = Number(body.reject_market_order || 0);
@@ -3491,16 +3495,20 @@ export async function handleWebRequest(req, res) {
             const sellerRow = await db.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', sellerUn);
             const amt = Number(sellerRow?.market_balance || 0);
             if (sellerRow && amt > 0 && sellerRow.ltc_payout_address) {
-              await db.run(
-                'INSERT INTO market_payouts (seller, ltc_address, amount_usd, tx_hash) VALUES (?, ?, ?, ?)',
-                sellerRow.username,
-                sellerRow.ltc_payout_address,
-                Number(amt.toFixed(2)),
-                txHash
-              );
-              await db.run('UPDATE users SET market_balance = 0 WHERE id = ?', sellerRow.id);
-              await addAuditLog(sellerRow.username, 'market', `Weekly LTC payout sent: $${amt.toFixed(2)} to ${sellerRow.ltc_payout_address}`);
-              flash(sess, 'success', `Marked ${sellerRow.username} paid ($${amt.toFixed(2)}).`);
+              const reset = await db.run('UPDATE users SET market_balance = 0 WHERE id = ? AND COALESCE(market_balance, 0) > 0', sellerRow.id);
+              if (Number(reset?.changes || 0) === 1) {
+                await db.run(
+                  'INSERT INTO market_payouts (seller, ltc_address, amount_usd, tx_hash) VALUES (?, ?, ?, ?)',
+                  sellerRow.username,
+                  sellerRow.ltc_payout_address,
+                  Number(amt.toFixed(2)),
+                  txHash
+                );
+                await addAuditLog(sellerRow.username, 'market', `Weekly LTC payout sent: $${amt.toFixed(2)} to ${sellerRow.ltc_payout_address}`);
+                flash(sess, 'success', `Marked ${sellerRow.username} paid ($${amt.toFixed(2)}).`);
+              } else {
+                flash(sess, 'error', `${sellerRow.username} was already paid out.`);
+              }
             } else {
               flash(sess, 'error', 'Seller has no balance or no LTC payout address set.');
             }

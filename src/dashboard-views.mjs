@@ -21,6 +21,9 @@ function buildSmoothPath(pts) {
 }
 
 function buildAnalyticsSvg(series) {
+  if (!Array.isArray(series) || series.length === 0) {
+    return `<div style="height:210px;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:13px;">No activity data yet</div>`;
+  }
   const width = 760;
   const height = 210;
   const padL = 40;
