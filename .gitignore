@@ -1,4 +1,5 @@
 .env
+.vercel/
 node_modules/
 data/
 website source/vendor/

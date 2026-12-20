@@ -1,52 +1,111 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { getConfig } from './env.mjs';
+import { getConfig, getDatabaseUrl } from './env.mjs';
 
 let instance = null;
+let initPromise = null;
 
-function ensureColumn(db, table, col, definition) {
-  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
-  if (!cols.some((c) => c.name === col)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition};`);
-  }
+const SERIAL_INSERT_TABLES = new Set([
+  'users',
+  'bots',
+  'servers',
+  'members',
+  'blacklist',
+  'banned',
+  'audit_logs',
+  'api_keys',
+  'password_resets'
+]);
+
+const USER_EXTRA_COLS = [
+  ['discord_id', 'TEXT DEFAULT NULL'],
+  ['recovery_key', 'TEXT DEFAULT NULL'],
+  ['notify_account', 'INTEGER NOT NULL DEFAULT 1'],
+  ['notify_verify', 'INTEGER NOT NULL DEFAULT 1'],
+  ['notify_security', 'INTEGER NOT NULL DEFAULT 1']
+];
+
+const SERVER_EXTRA_COLS = [
+  ['bot_id', 'INTEGER DEFAULT NULL'],
+  ['category', 'TEXT DEFAULT NULL'],
+  ['deleted_at', 'TEXT DEFAULT NULL'],
+  ['custom_emoji', "TEXT DEFAULT '🛡️'"],
+  ['display_name', 'TEXT DEFAULT NULL'],
+  ['verify_action', "TEXT NOT NULL DEFAULT 'give'"],
+  ['banner_url', 'TEXT DEFAULT NULL'],
+  ['verify_bio', 'TEXT DEFAULT NULL'],
+  ['accent_color', "TEXT NOT NULL DEFAULT '#4f46e5'"],
+  ['button_text', "TEXT NOT NULL DEFAULT 'Verify with Discord'"],
+  ['social_links_json', 'TEXT DEFAULT NULL'],
+  ['min_account_age_days', 'INTEGER NOT NULL DEFAULT 0'],
+  ['require_captcha', 'INTEGER NOT NULL DEFAULT 0'],
+  ['close_on_complete', 'INTEGER NOT NULL DEFAULT 0'],
+  ['block_mobile', 'INTEGER NOT NULL DEFAULT 0'],
+  ['remove_unauth_role', 'INTEGER NOT NULL DEFAULT 0'],
+  ['block_scammers', 'INTEGER NOT NULL DEFAULT 1'],
+  ['alt_detect', 'INTEGER NOT NULL DEFAULT 0'],
+  ['no_role_alts', 'INTEGER NOT NULL DEFAULT 0'],
+  ['firewall_mode', "TEXT NOT NULL DEFAULT 'off'"],
+  ['firewall_countries', "TEXT NOT NULL DEFAULT ''"],
+  ['verify_panel_title', 'TEXT DEFAULT NULL'],
+  ['verify_panel_desc', 'TEXT DEFAULT NULL'],
+  ['verify_panel_color', "TEXT NOT NULL DEFAULT '#4f46e5'"],
+  ['verify_log_template', 'TEXT DEFAULT NULL'],
+  ['auto_pull_guild_id', 'TEXT DEFAULT NULL'],
+  ['deletion_alert', 'INTEGER NOT NULL DEFAULT 0'],
+  ['welcome_dm', 'INTEGER NOT NULL DEFAULT 0'],
+  ['reminder_seconds', 'INTEGER NOT NULL DEFAULT 0'],
+  ['gateway_guild_id', 'TEXT DEFAULT NULL'],
+  ['notify_verify_role_id', 'TEXT DEFAULT NULL'],
+  ['notify_block_role_id', 'TEXT DEFAULT NULL']
+];
+
+const MEMBER_EXTRA_COLS = [
+  ['discord_username', 'TEXT DEFAULT NULL'],
+  ['discord_avatar', 'TEXT DEFAULT NULL'],
+  ['email', 'TEXT DEFAULT NULL'],
+  ['country', "TEXT DEFAULT 'Unknown'"],
+  ['authorized', 'INTEGER NOT NULL DEFAULT 1']
+];
+
+function normalizeParams(params) {
+  return params.map((v) => (v === undefined ? null : v));
 }
 
-export function getDb() {
-  if (instance) return instance;
+function buildSchemaSql(isPg) {
+  const pk = isPg ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+  const bigInt = isPg ? 'BIGINT' : 'INTEGER';
+  const nocase = isPg ? '' : ' COLLATE NOCASE';
+  const nowUtc = isPg
+    ? "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')"
+    : "datetime('now')";
 
-  const cfg = getConfig();
-  fs.mkdirSync(path.dirname(cfg.sqlitePath), { recursive: true });
-
-  const db = new DatabaseSync(cfg.sqlitePath);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec('PRAGMA foreign_keys = ON;');
-
-  db.exec(`
+  return `
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      id ${pk},
+      username TEXT NOT NULL UNIQUE${nocase},
+      email TEXT NOT NULL UNIQUE${nocase},
       password TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member',
       admin INTEGER NOT NULL DEFAULT 0,
       pfp TEXT NOT NULL DEFAULT '/assets/default-avatar.svg',
       banned TEXT DEFAULT NULL,
       twofactor INTEGER NOT NULL DEFAULT 0,
-      googleAuthCode TEXT DEFAULT NULL,
+      "googleAuthCode" TEXT DEFAULT NULL,
       darkmode INTEGER NOT NULL DEFAULT 0,
-      expiry INTEGER DEFAULT NULL,
+      expiry ${bigInt} DEFAULT NULL,
       discord_id TEXT DEFAULT NULL,
       recovery_key TEXT DEFAULT NULL,
       notify_account INTEGER NOT NULL DEFAULT 1,
       notify_verify INTEGER NOT NULL DEFAULT 1,
       notify_security INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username));
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
     CREATE TABLE IF NOT EXISTS bots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       owner TEXT NOT NULL,
       name TEXT NOT NULL,
       client_id TEXT NOT NULL,
@@ -57,11 +116,11 @@ export function getDb() {
       status TEXT NOT NULL DEFAULT 'unknown',
       last_error TEXT DEFAULT NULL,
       last_checked TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
 
     CREATE TABLE IF NOT EXISTS servers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       owner TEXT NOT NULL,
       name TEXT NOT NULL,
       guildid TEXT DEFAULT NULL,
@@ -74,13 +133,13 @@ export function getDb() {
       bot_id INTEGER DEFAULT NULL,
       category TEXT DEFAULT NULL,
       deleted_at TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (${nowUtc}),
       UNIQUE(owner, name)
     );
     CREATE INDEX IF NOT EXISTS idx_servers_guildid ON servers(guildid);
 
     CREATE TABLE IF NOT EXISTS members (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       userid TEXT NOT NULL,
       access_token TEXT NOT NULL,
       refresh_token TEXT NOT NULL,
@@ -91,30 +150,30 @@ export function getDb() {
       email TEXT DEFAULT NULL,
       country TEXT DEFAULT 'Unknown',
       authorized INTEGER NOT NULL DEFAULT 1,
-      verified_at TEXT NOT NULL DEFAULT (datetime('now')),
+      verified_at TEXT NOT NULL DEFAULT (${nowUtc}),
       UNIQUE(userid, server)
     );
     CREATE INDEX IF NOT EXISTS idx_members_server ON members(server);
 
     CREATE TABLE IF NOT EXISTS blacklist (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user TEXT NOT NULL,
+      id ${pk},
+      "user" TEXT NOT NULL,
       ip TEXT NOT NULL,
       server TEXT NOT NULL,
       reason TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
-    CREATE INDEX IF NOT EXISTS idx_blacklist_server ON blacklist(server, user, ip);
+    CREATE INDEX IF NOT EXISTS idx_blacklist_server ON blacklist(server, "user", ip);
 
     CREATE TABLE IF NOT EXISTS banned (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       server TEXT NOT NULL UNIQUE,
       reason TEXT DEFAULT NULL,
-      banned_at TEXT NOT NULL DEFAULT (datetime('now'))
+      banned_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
 
     CREATE TABLE IF NOT EXISTS audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       owner TEXT NOT NULL,
       server_id INTEGER DEFAULT NULL,
       guildid TEXT DEFAULT NULL,
@@ -122,111 +181,269 @@ export function getDb() {
       summary TEXT NOT NULL,
       meta_json TEXT DEFAULT NULL,
       count_value INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
     CREATE INDEX IF NOT EXISTS idx_audit_owner ON audit_logs(owner, created_at);
 
     CREATE TABLE IF NOT EXISTS api_keys (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       owner TEXT NOT NULL,
       name TEXT NOT NULL,
       key_prefix TEXT NOT NULL,
       key_hash TEXT NOT NULL UNIQUE,
       last_used_at TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
 
     CREATE TABLE IF NOT EXISTS errors (
-      ID INTEGER PRIMARY KEY AUTOINCREMENT,
-      Name TEXT NOT NULL,
-      Location TEXT NOT NULL,
-      Reason TEXT NOT NULL,
-      ErrorTime TEXT NOT NULL DEFAULT (datetime('now'))
+      "ID" ${pk},
+      "Name" TEXT NOT NULL,
+      "Location" TEXT NOT NULL,
+      "Reason" TEXT NOT NULL,
+      "ErrorTime" TEXT NOT NULL DEFAULT (${nowUtc})
     );
 
     CREATE TABLE IF NOT EXISTS sessions (
       sid TEXT PRIMARY KEY,
       data TEXT NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at ${bigInt} NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
-      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      updated_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
 
     CREATE TABLE IF NOT EXISTS password_resets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${pk},
       user_id INTEGER NOT NULL,
       token_hash TEXT NOT NULL UNIQUE,
-      expires_at INTEGER NOT NULL,
+      expires_at ${bigInt} NOT NULL,
       used INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
-  `);
 
-  // Safe migrations for databases created with v2.0 initial schema
-  ensureColumn(db, 'users', 'discord_id', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'users', 'recovery_key', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'users', 'notify_account', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn(db, 'users', 'notify_verify', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn(db, 'users', 'notify_security', 'INTEGER NOT NULL DEFAULT 1');
-
-  ensureColumn(db, 'servers', 'bot_id', 'INTEGER DEFAULT NULL');
-  ensureColumn(db, 'servers', 'category', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'deleted_at', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'custom_emoji', "TEXT DEFAULT '🛡️'");
-  ensureColumn(db, 'servers', 'display_name', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'verify_action', "TEXT NOT NULL DEFAULT 'give'");
-  ensureColumn(db, 'servers', 'banner_url', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'verify_bio', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'accent_color', "TEXT NOT NULL DEFAULT '#4f46e5'");
-  ensureColumn(db, 'servers', 'button_text', "TEXT NOT NULL DEFAULT 'Verify with Discord'");
-  ensureColumn(db, 'servers', 'social_links_json', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'min_account_age_days', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'require_captcha', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'close_on_complete', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'block_mobile', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'remove_unauth_role', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'block_scammers', 'INTEGER NOT NULL DEFAULT 1');
-  ensureColumn(db, 'servers', 'alt_detect', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'no_role_alts', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'firewall_mode', "TEXT NOT NULL DEFAULT 'off'");
-  ensureColumn(db, 'servers', 'firewall_countries', "TEXT NOT NULL DEFAULT ''");
-  ensureColumn(db, 'servers', 'verify_panel_title', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'verify_panel_desc', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'verify_panel_color', "TEXT NOT NULL DEFAULT '#4f46e5'");
-  ensureColumn(db, 'servers', 'verify_log_template', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'auto_pull_guild_id', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'deletion_alert', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'welcome_dm', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'reminder_seconds', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'servers', 'gateway_guild_id', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'notify_verify_role_id', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'servers', 'notify_block_role_id', 'TEXT DEFAULT NULL');
-
-  ensureColumn(db, 'members', 'discord_username', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'members', 'discord_avatar', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'members', 'email', 'TEXT DEFAULT NULL');
-  ensureColumn(db, 'members', 'country', "TEXT DEFAULT 'Unknown'");
-  ensureColumn(db, 'members', 'authorized', 'INTEGER NOT NULL DEFAULT 1');
-
-  instance = db;
-  return db;
+    CREATE TABLE IF NOT EXISTS pull_jobs (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      server_id INTEGER NOT NULL,
+      processed INTEGER NOT NULL DEFAULT 0,
+      restored INTEGER NOT NULL DEFAULT 0,
+      skipped INTEGER NOT NULL DEFAULT 0,
+      deauthorized INTEGER NOT NULL DEFAULT 0,
+      total INTEGER NOT NULL DEFAULT 0,
+      done INTEGER NOT NULL DEFAULT 0,
+      aborted INTEGER NOT NULL DEFAULT 0,
+      ok INTEGER NOT NULL DEFAULT 0,
+      error TEXT DEFAULT NULL,
+      last_error TEXT DEFAULT NULL,
+      updated_at ${bigInt} NOT NULL
+    );
+  `;
 }
 
-export function cleanExpiredSessions() {
-  const db = getDb();
-  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
+function translateSqlForPg(sql) {
+  let out = '';
+  let idx = 0;
+  let i = 0;
+  const len = sql.length;
+  const dtRegex = /^datetime\s*\(\s*'now'\s*\)/i;
+  const pgNowExpr = "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
+
+  while (i < len) {
+    const ch = sql[i];
+
+    // Single-quoted SQL string literal (preserve contents verbatim)
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < len) {
+        if (sql[j] === "'" && sql[j + 1] === "'") {
+          j += 2;
+        } else if (sql[j] === "'") {
+          j++;
+          break;
+        } else {
+          j++;
+        }
+      }
+      out += sql.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Double-quoted identifier
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < len && sql[j] !== '"') j++;
+      if (j < len) j++;
+      out += sql.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Match SQLite datetime('now') outside string literals
+    if ((ch === 'd' || ch === 'D') && (i === 0 || !/[a-zA-Z0-9_]/.test(sql[i - 1]))) {
+      const m = sql.slice(i).match(dtRegex);
+      if (m) {
+        out += pgNowExpr;
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    // Convert positional ? placeholder to $1, $2, ...
+    if (ch === '?') {
+      idx += 1;
+      out += `$${idx}`;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
 }
 
-export function addAuditLog(owner, eventType, summary, { serverId = null, guildid = null, countValue = 1, meta = null } = {}) {
+function ensureSqliteColumn(rawDb, table, col, definition) {
+  const cols = rawDb.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === col)) {
+    rawDb.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition};`);
+  }
+}
+
+async function createSqliteAdapter() {
+  const cfg = getConfig();
+  fs.mkdirSync(path.dirname(cfg.sqlitePath), { recursive: true });
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const rawDb = new DatabaseSync(cfg.sqlitePath);
+  rawDb.exec('PRAGMA journal_mode = WAL;');
+  rawDb.exec('PRAGMA busy_timeout = 5000;');
+  rawDb.exec('PRAGMA foreign_keys = ON;');
+  rawDb.exec(buildSchemaSql(false));
+
+  for (const [col, def] of USER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'users', col, def);
+  for (const [col, def] of SERVER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'servers', col, def);
+  for (const [col, def] of MEMBER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'members', col, def);
+
+  return {
+    isPg: false,
+    async get(sql, ...params) {
+      return rawDb.prepare(sql).get(...normalizeParams(params)) ?? undefined;
+    },
+    async all(sql, ...params) {
+      return rawDb.prepare(sql).all(...normalizeParams(params));
+    },
+    async run(sql, ...params) {
+      return rawDb.prepare(sql).run(...normalizeParams(params));
+    },
+    async exec(sql) {
+      rawDb.exec(sql);
+    },
+    async close() {
+      rawDb.close();
+      instance = null;
+      initPromise = null;
+    }
+  };
+}
+
+async function createPostgresAdapter(pgUrl) {
+  const pgMod = await import('pg');
+  const pg = pgMod.default || pgMod;
+  const { attachDatabasePool } = await import('@vercel/functions');
+
+  // Parse int8 (bigint/COUNT(*)) and numeric (SUM) as JS numbers for parity with SQLite
+  pg.types.setTypeParser(20, (v) => (v === null ? null : Number(v)));
+  pg.types.setTypeParser(1700, (v) => (v === null ? null : Number(v)));
+
+  const pool = new pg.Pool({
+    connectionString: pgUrl,
+    max: 5
+  });
+  attachDatabasePool(pool);
+
+  await pool.query(buildSchemaSql(true));
+
+  const alterStmts = [
+    ...USER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE users ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+    ...SERVER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE servers ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+    ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
+  ];
+  await pool.query(alterStmts.join('\n'));
+
+  return {
+    isPg: true,
+    async get(sql, ...params) {
+      const res = await pool.query(translateSqlForPg(sql), normalizeParams(params));
+      return res.rows[0] ?? undefined;
+    },
+    async all(sql, ...params) {
+      const res = await pool.query(translateSqlForPg(sql), normalizeParams(params));
+      return res.rows;
+    },
+    async run(sql, ...params) {
+      let pgSql = translateSqlForPg(sql);
+      const insMatch = pgSql.match(/^\s*INSERT\s+INTO\s+["']?([a-zA-Z0-9_]+)["']?/i);
+      const returnsId = insMatch && SERIAL_INSERT_TABLES.has(insMatch[1]) && !/\bRETURNING\b/i.test(pgSql);
+      if (returnsId) {
+        pgSql = `${pgSql.replace(/;\s*$/, '')} RETURNING id`;
+      }
+      const res = await pool.query(pgSql, normalizeParams(params));
+      return {
+        changes: res.rowCount ?? 0,
+        lastInsertRowid: returnsId && res.rows[0]?.id !== undefined ? Number(res.rows[0].id) : null
+      };
+    },
+    async exec(sql) {
+      await pool.query(sql);
+    },
+    async close() {
+      await pool.end();
+      instance = null;
+      initPromise = null;
+    }
+  };
+}
+
+export async function getDb() {
+  if (instance) return instance;
+  if (!initPromise) {
+    initPromise = (async () => {
+      const pgUrl = getDatabaseUrl();
+      instance = pgUrl ? await createPostgresAdapter(pgUrl) : await createSqliteAdapter();
+      return instance;
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+export const initDb = getDb;
+
+export async function cleanExpiredSessions() {
+  const db = await getDb();
+  await db.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
+}
+
+export async function addAuditLog(owner, eventType, summary, { serverId = null, guildid = null, countValue = 1, meta = null } = {}) {
   try {
-    const db = getDb();
-    db.prepare(
-      'INSERT INTO audit_logs (owner, server_id, guildid, event_type, summary, count_value, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(owner, serverId, guildid ? String(guildid) : null, eventType, summary, countValue, meta ? JSON.stringify(meta) : null);
+    const db = await getDb();
+    await db.run(
+      'INSERT INTO audit_logs (owner, server_id, guildid, event_type, summary, count_value, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      owner,
+      serverId,
+      guildid ? String(guildid) : null,
+      eventType,
+      summary,
+      countValue,
+      meta ? JSON.stringify(meta) : null
+    );
   } catch {
     // Non-fatal audit log failure
   }

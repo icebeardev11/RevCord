@@ -111,10 +111,11 @@ export async function sendWebhook(webhookUrl, content, username = 'RevCord Logs'
   }
 }
 
-export function logError(name, location, reason) {
+export async function logError(name, location, reason) {
   try {
-    const db = getDb();
-    db.prepare('INSERT INTO errors (Name, Location, Reason) VALUES (?, ?, ?)').run(
+    const db = await getDb();
+    await db.run(
+      'INSERT INTO errors ("Name", "Location", "Reason") VALUES (?, ?, ?)',
       String(name || 'Error').slice(0, 255),
       String(location || 'RevCord').slice(0, 255),
       String(reason || 'Unknown error')

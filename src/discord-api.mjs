@@ -16,9 +16,9 @@ export function parseRetryAfterMs(response) {
   return 2000;
 }
 
-export function resolveServerBotConfig(db, cfg, serverRow) {
+export async function resolveServerBotConfig(db, cfg, serverRow) {
   if (serverRow?.bot_id) {
-    const bot = db.prepare('SELECT * FROM bots WHERE id = ?').get(serverRow.bot_id);
+    const bot = await db.get('SELECT * FROM bots WHERE id = ?', serverRow.bot_id);
     if (bot && bot.bot_token) {
       return {
         source: 'db',
@@ -33,9 +33,10 @@ export function resolveServerBotConfig(db, cfg, serverRow) {
     }
   }
   if (serverRow?.owner) {
-    const firstValidBot = db
-      .prepare("SELECT * FROM bots WHERE owner = ? AND status = 'valid' ORDER BY id ASC LIMIT 1")
-      .get(serverRow.owner);
+    const firstValidBot = await db.get(
+      "SELECT * FROM bots WHERE owner = ? AND status = 'valid' ORDER BY id ASC LIMIT 1",
+      serverRow.owner
+    );
     if (firstValidBot && firstValidBot.bot_token) {
       return {
         source: 'db',
@@ -396,7 +397,8 @@ export async function refreshUserToken(cfg, db, botCfg, member) {
     const data = await res.json().catch(() => null);
     if (!data?.access_token || !data?.refresh_token) return { ok: false, status: 400 };
 
-    db.prepare('UPDATE members SET access_token = ?, refresh_token = ?, authorized = 1 WHERE id = ?').run(
+    await db.run(
+      'UPDATE members SET access_token = ?, refresh_token = ?, authorized = 1 WHERE id = ?',
       data.access_token,
       data.refresh_token,
       member.id
@@ -428,7 +430,7 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   if (!serverRow?.guildid || !targetGuildId) {
     return { ok: false, error: 'Source or destination Discord Guild ID is missing.', restored: 0, total: 0, skipped: 0, deauthorized: 0 };
   }
-  const botCfg = resolveServerBotConfig(db, cfg, serverRow);
+  const botCfg = await resolveServerBotConfig(db, cfg, serverRow);
   if (!botCfg.botToken || !botCfg.clientId || !botCfg.clientSecret) {
     return {
       ok: false,
@@ -441,8 +443,8 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   }
 
   let members = targetUserId
-    ? db.prepare('SELECT * FROM members WHERE server = ? AND userid = ?').all(String(serverRow.guildid), String(targetUserId))
-    : db.prepare('SELECT * FROM members WHERE server = ? AND authorized = 1 ORDER BY id ASC').all(String(serverRow.guildid));
+    ? await db.all('SELECT * FROM members WHERE server = ? AND userid = ?', String(serverRow.guildid), String(targetUserId))
+    : await db.all('SELECT * FROM members WHERE server = ? AND authorized = 1 ORDER BY id ASC', String(serverRow.guildid));
 
   if (limit && members.length > limit) {
     members = members.slice(0, limit);
@@ -461,14 +463,14 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
 
   try {
     for (const member of members) {
-      if (shouldAbort && shouldAbort()) break;
+      if (shouldAbort && (await shouldAbort())) break;
 
       if (preventDuplicates) {
         const exists = await isMemberInGuild(botCfg.botToken, targetGuildId, member.userid);
         if (exists) {
           skipped++;
           processed++;
-          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
           continue;
         }
       }
@@ -477,33 +479,33 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
       if (!joinRes.ok) {
         const refRes = await refreshUserToken(cfg, db, botCfg, member);
         if (refRes.status === 400 || refRes.status === 401) {
-          db.prepare('UPDATE members SET authorized = 0 WHERE id = ?').run(member.id);
+          await db.run('UPDATE members SET authorized = 0 WHERE id = ?', member.id);
           deauthorized++;
           processed++;
-          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
           continue;
         }
         if (!refRes.ok) {
           lastError = `Token refresh HTTP ${refRes.status}`;
           processed++;
-          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
           continue;
         }
         joinRes = await addUserToGuild(cfg, botCfg.botToken, member, targetObj);
         if (!joinRes.ok) {
           lastError = joinRes.error;
           processed++;
-          if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
           continue;
         }
       }
       restored++;
       processed++;
-      if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+      if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
       await sleep(delayMs);
     }
 
-    addAuditLog(
+    await addAuditLog(
       serverRow.owner,
       'pull',
       `Pulled ${restored}/${members.length} members from ${serverRow.name} into guild ${targetGuildId} (${skipped} skipped, ${deauthorized} deauth)`,
@@ -527,10 +529,10 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
       }]);
     }
 
-    if (onProgress) onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: true });
+    if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: true });
     return { ok: true, restored, total: members.length, skipped, deauthorized, lastError };
   } catch (err) {
-    logError('PullMembers', 'discord-api.pullServerMembers', err?.message || String(err));
+    await logError('PullMembers', 'discord-api.pullServerMembers', err?.message || String(err));
     return { ok: false, error: err?.message || 'Unexpected pull failure', restored, total: members.length, skipped, deauthorized };
   }
 }

@@ -5,7 +5,7 @@
   "type": "module",
   "main": "src/index.mjs",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=20.0.0"
   },
   "scripts": {
     "start": "node src/index.mjs",
@@ -14,7 +14,9 @@
     "check": "node --check src/index.mjs && node --check src/server.mjs && node --check src/bot.mjs"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.5",
     "discord.js": "^14.16.3",
-    "nodemailer": "^10.6.8"
+    "nodemailer": "^10.6.8",
+    "pg": "^8.23.1"
   }
 }

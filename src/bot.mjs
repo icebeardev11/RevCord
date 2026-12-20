@@ -38,14 +38,14 @@ async function handlePull(interaction) {
     return;
   }
 
-  const db = getDb();
-  const server = db.prepare('SELECT * FROM servers WHERE guildid = ? AND deleted_at IS NULL').get(guild.id);
+  const db = await getDb();
+  const server = await db.get('SELECT * FROM servers WHERE guildid = ? AND deleted_at IS NULL', guild.id);
   if (!server) {
     await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, `${em.warn || '🚨'} Server Not Registered`, `Guild ID \`${guild.id}\` is not linked in ${cfg.appName}.`, 0xef4444)], ephemeral: true });
     return;
   }
 
-  const bannedRow = db.prepare('SELECT reason FROM banned WHERE server = ?').get(guild.id);
+  const bannedRow = await db.get('SELECT reason FROM banned WHERE server = ?', guild.id);
   if (server.banned || bannedRow) {
     await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, `${em.warn || '🚨'} Server Suspended`, `Reason: ${server.banned || bannedRow.reason}`, 0xef4444)], ephemeral: true });
     return;
@@ -87,17 +87,17 @@ async function handleStatus(interaction) {
     return;
   }
 
-  const db = getDb();
-  const server = db.prepare('SELECT * FROM servers WHERE guildid = ? AND deleted_at IS NULL').get(guild.id);
+  const db = await getDb();
+  const server = await db.get('SELECT * FROM servers WHERE guildid = ? AND deleted_at IS NULL', guild.id);
   if (!server) {
     await interaction.reply({ embeds: [makeEmbed(cfg, interaction.user, `${em.warn || '🚨'} Not Linked`, `Guild ID \`${guild.id}\` is not linked in your ${cfg.appName} dashboard.`, 0xef4444)], ephemeral: true });
     return;
   }
 
-  const pullable = db.prepare('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 1').get(guild.id).cnt;
-  const deauth = db.prepare('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 0').get(guild.id).cnt;
+  const pullable = (await db.get('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 1', guild.id)).cnt;
+  const deauth = (await db.get('SELECT COUNT(*) AS cnt FROM members WHERE server = ? AND authorized = 0', guild.id)).cnt;
   const verifyLink = `${cfg.appUrl}/v/${encodeURIComponent(server.name)}`;
-  const botCfg = resolveServerBotConfig(db, cfg, server);
+  const botCfg = await resolveServerBotConfig(db, cfg, server);
   const srvEmoji = server.custom_emoji || em.shield || '🛡️';
 
   const desc = [
@@ -161,12 +161,13 @@ async function launchSingleClient(botToken) {
 }
 
 export async function syncBotsGateway() {
+  if (process.env.VERCEL) return;
   const cfg = getConfig();
-  const db = getDb();
+  const db = await getDb();
   const desiredTokens = new Set();
   if (cfg.botToken) desiredTokens.add(cfg.botToken);
 
-  const validBots = db.prepare("SELECT bot_token FROM bots WHERE status = 'valid' AND bot_token != ''").all();
+  const validBots = await db.all("SELECT bot_token FROM bots WHERE status = 'valid' AND bot_token != ''");
   for (const row of validBots) {
     desiredTokens.add(row.bot_token);
   }
@@ -201,9 +202,10 @@ export async function startBot() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
-  getDb();
-  startBot().catch((err) => {
-    console.error('Bot startup failed:', err);
-    process.exit(1);
-  });
+  getDb()
+    .then(() => startBot())
+    .catch((err) => {
+      console.error('Bot startup failed:', err);
+      process.exit(1);
+    });
 }

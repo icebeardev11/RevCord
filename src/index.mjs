@@ -4,8 +4,8 @@ import { startWebServer } from './server.mjs';
 import { startBot } from './bot.mjs';
 
 const cfg = getConfig();
-getDb();
-cleanExpiredSessions();
+await getDb();
+await cleanExpiredSessions();
 
 const httpServer = startWebServer();
 let discordClient = null;

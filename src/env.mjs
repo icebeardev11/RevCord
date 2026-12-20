@@ -65,6 +65,14 @@ export function getRootDir() {
   return ROOT_DIR;
 }
 
+export function getDatabaseUrl() {
+  return (
+    envGet('DATABASE_URL_POOLED', '') ||
+    envGet('DATABASE_URL', '') ||
+    envGet('POSTGRES_URL', '')
+  );
+}
+
 export function getConfig() {
   const host = envGet('HOST', '127.0.0.1');
   const port = Number(envGet('PORT', '8000')) || 8000;
@@ -72,11 +80,14 @@ export function getConfig() {
   if (basePath === '/') basePath = '';
 
   const railwayDomain = envGet('RAILWAY_PUBLIC_DOMAIN', '');
+  const vercelDomain = envGet('VERCEL_PROJECT_PRODUCTION_URL', '') || envGet('VERCEL_URL', '');
   const fallbackHost = host === '0.0.0.0' ? '127.0.0.1' : host;
-  const defaultUrl = envGet(
-    'RENDER_EXTERNAL_URL',
-    railwayDomain ? `https://${railwayDomain}${basePath}` : `http://${fallbackHost}:${port}${basePath}`
-  );
+  const hostedDefault = railwayDomain
+    ? `https://${railwayDomain}${basePath}`
+    : vercelDomain
+      ? `https://${vercelDomain.replace(/^https?:\/\//i, '')}${basePath}`
+      : `http://${fallbackHost}:${port}${basePath}`;
+  const defaultUrl = envGet('RENDER_EXTERNAL_URL', hostedDefault);
   const explicitAppUrl = envGet('APP_URL', '') || envGet('RENDER_EXTERNAL_URL', '') || railwayDomain;
   const appUrl = envGet('APP_URL', defaultUrl).replace(/\/+$/, '');
   const clientId = envGet('DISCORD_CLIENT_ID', '');

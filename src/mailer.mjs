@@ -2,9 +2,10 @@ import nodemailer from 'nodemailer';
 import { getDb, addAuditLog } from './db.mjs';
 import { esc, logError } from './security.mjs';
 
-function readSettingMap() {
+async function readSettingMap() {
   try {
-    const rows = getDb().prepare('SELECT key, value FROM app_settings').all();
+    const db = await getDb();
+    const rows = await db.all('SELECT key, value FROM app_settings');
     const out = {};
     for (const r of rows) out[r.key] = r.value;
     return out;
@@ -13,13 +14,11 @@ function readSettingMap() {
   }
 }
 
-export function saveEmailSettings(input) {
-  const db = getDb();
-  const stmt = db.prepare(
-    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
-  );
-  const existing = readSettingMap();
+export async function saveEmailSettings(input) {
+  const db = await getDb();
+  const upsertSql = `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`;
+  const existing = await readSettingMap();
 
   const pairs = {
     email_provider: String(input.email_provider || 'auto').trim(),
@@ -36,12 +35,12 @@ export function saveEmailSettings(input) {
   };
 
   for (const [k, v] of Object.entries(pairs)) {
-    stmt.run(k, v);
+    await db.run(upsertSql, k, v);
   }
 }
 
-export function getEffectiveEmailConfig(cfg) {
-  const s = readSettingMap();
+export async function getEffectiveEmailConfig(cfg) {
+  const s = await readSettingMap();
   const smtpHost = s.smtp_host || cfg.smtpHost || '';
   const smtpPort = Number(s.smtp_port || cfg.smtpPort || 587) || 587;
   const smtpSecure = s.smtp_secure !== undefined ? s.smtp_secure === '1' : Boolean(cfg.smtpSecure || smtpPort === 465);
@@ -83,8 +82,8 @@ export function getEffectiveEmailConfig(cfg) {
   };
 }
 
-export function getPublicEmailStatus(cfg) {
-  const ec = getEffectiveEmailConfig(cfg);
+export async function getPublicEmailStatus(cfg) {
+  const ec = await getEffectiveEmailConfig(cfg);
   return {
     configured: ec.configured,
     activeProvider: ec.activeProvider,
@@ -164,7 +163,7 @@ export function renderBrandedEmailHtml(cfg, { badge = 'REVCORD DISPATCH', headli
 }
 
 export async function sendMail(cfg, opts) {
-  const ec = getEffectiveEmailConfig(cfg);
+  const ec = await getEffectiveEmailConfig(cfg);
   const to = String(opts.to || '').trim();
   if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
     return { ok: false, provider: ec.activeProvider, error: 'Invalid recipient email address.' };
@@ -198,7 +197,7 @@ export async function sendMail(cfg, opts) {
         text,
         html,
       });
-      addAuditLog(opts.owner || 'system', 'email', `Email sent via SMTP to ${to}: ${opts.subject}`);
+      await addAuditLog(opts.owner || 'system', 'email', `Email sent via SMTP to ${to}: ${opts.subject}`);
       return { ok: true, provider: 'smtp', messageId: info.messageId || 'sent' };
     }
 
@@ -221,10 +220,10 @@ export async function sendMail(cfg, opts) {
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         const msg = data?.message || data?.error || `Resend HTTP ${res.status}`;
-        addAuditLog(opts.owner || 'system', 'email_failed', `Resend failed for ${to}: ${msg}`);
+        await addAuditLog(opts.owner || 'system', 'email_failed', `Resend failed for ${to}: ${msg}`);
         return { ok: false, provider: 'resend', error: msg };
       }
-      addAuditLog(opts.owner || 'system', 'email', `Email sent via Resend to ${to}: ${opts.subject}`);
+      await addAuditLog(opts.owner || 'system', 'email', `Email sent via Resend to ${to}: ${opts.subject}`);
       return { ok: true, provider: 'resend', messageId: data?.id || 'sent' };
     }
 
@@ -249,18 +248,18 @@ export async function sendMail(cfg, opts) {
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
         const msg = `Mailjet HTTP ${res.status}${txt ? ': ' + txt.slice(0, 140) : ''}`;
-        addAuditLog(opts.owner || 'system', 'email_failed', `Mailjet failed for ${to}: ${msg}`);
+        await addAuditLog(opts.owner || 'system', 'email_failed', `Mailjet failed for ${to}: ${msg}`);
         return { ok: false, provider: 'mailjet', error: msg };
       }
-      addAuditLog(opts.owner || 'system', 'email', `Email sent via Mailjet to ${to}: ${opts.subject}`);
+      await addAuditLog(opts.owner || 'system', 'email', `Email sent via Mailjet to ${to}: ${opts.subject}`);
       return { ok: true, provider: 'mailjet', messageId: 'mailjet-ok' };
     }
 
     return { ok: false, provider: ec.activeProvider, error: 'Unsupported email provider.' };
   } catch (err) {
     const errMsg = err?.message || String(err);
-    logError('EmailSend', `mailer.${ec.activeProvider}`, errMsg);
-    addAuditLog(opts.owner || 'system', 'email_failed', `Email error (${ec.activeProvider}) to ${to}: ${errMsg}`);
+    await logError('EmailSend', `mailer.${ec.activeProvider}`, errMsg);
+    await addAuditLog(opts.owner || 'system', 'email_failed', `Email error (${ec.activeProvider}) to ${to}: ${errMsg}`);
     return { ok: false, provider: ec.activeProvider, error: errMsg };
   }
 }
