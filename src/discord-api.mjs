@@ -175,6 +175,7 @@ export async function fetchGuildRoles(botToken, guildId) {
   try {
     const res = await fetch(`${DISCORD_API}/guilds/${guildId}/roles`, {
       headers: { Authorization: `Bot ${botToken}` },
+      cache: 'no-store',
       signal: AbortSignal.timeout(10000),
     });
     const body = await res.json().catch(() => null);

@@ -730,6 +730,8 @@ export async function handleWebRequest(req, res) {
         if (b?.bot_token) token = b.bot_token;
       }
       const rolesRes = await fetchGuildRoles(token, guildIdParam);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
       return sendJson(res, rolesRes, rolesRes.ok ? 200 : 400);
     }
 

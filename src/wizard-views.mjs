@@ -322,7 +322,7 @@ export function renderCreateServerWizard(cfg, sess, { step, bots, draft, guilds,
                 var roleSel = document.getElementById('rcWizRoleSelect');
                 roleSel.innerHTML = '<option value="">Loading roles...</option>';
                 try {
-                  var res = await fetch('/api/ui/guild-roles?bot_id=${encodeURIComponent(selectedBot ? selectedBot.id : '')}&guild_id=' + encodeURIComponent(gid));
+                  var res = await fetch('/api/ui/guild-roles?bot_id=${encodeURIComponent(selectedBot ? selectedBot.id : '')}&guild_id=' + encodeURIComponent(gid) + '&_t=' + Date.now(), { cache: 'no-store' });
                   var data = await res.json();
                   if (data.ok && data.roles.length) {
                     roleSel.innerHTML = '<option value="">Select a verified role...</option>' +

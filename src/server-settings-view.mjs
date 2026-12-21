@@ -720,9 +720,10 @@ export function renderServerSettingsView(
       var gid = document.getElementById('gsGuildInput')?.value?.trim() || '';
       var rSel = document.getElementById('gsRoleSelect');
       if (!rSel || !/^\d{17,20}$/.test(gid)) return;
-      rSel.innerHTML = '<option value="">Loading roles...</option>';
+      var prevVal = rSel.value || ${JSON.stringify(String(server.roleid || ''))};
+      rSel.innerHTML = '<option value="">Loading fresh roles...</option>';
       try {
-        var res = await fetch('/api/ui/guild-roles?server_id=${server.id}&guild_id=' + encodeURIComponent(gid));
+        var res = await fetch('/api/ui/guild-roles?server_id=${server.id}&guild_id=' + encodeURIComponent(gid) + '&_t=' + Date.now(), { cache: 'no-store' });
         var data = await res.json();
         rSel.innerHTML = '<option value="">Select verified role...</option>';
         if (data.ok && Array.isArray(data.roles)) {
@@ -730,8 +731,30 @@ export function renderServerSettingsView(
             var opt = document.createElement('option');
             opt.value = r.id;
             opt.textContent = r.name + ' (' + r.id + ')';
+            if (String(r.id) === String(prevVal)) opt.selected = true;
             rSel.appendChild(opt);
           });
+          // Keep notify role dropdowns in sync with freshly fetched roles too
+          ['notify_verify_role_id', 'notify_block_role_id'].forEach(function (name) {
+            var el = document.querySelector('select[name="' + name + '"]');
+            if (!el) return;
+            var cur = el.value;
+            el.innerHTML = '<option value="">No ping</option>';
+            data.roles.forEach(function (r) {
+              var opt = document.createElement('option');
+              opt.value = r.id;
+              opt.textContent = '@' + r.name;
+              if (String(r.id) === String(cur)) opt.selected = true;
+              el.appendChild(opt);
+            });
+          });
+          if (typeof RevCord !== 'undefined' && RevCord.toast) {
+            RevCord.toast('success', 'Synced ' + data.roles.length + ' roles from Discord');
+          }
+        } else {
+          if (typeof RevCord !== 'undefined' && RevCord.toast) {
+            RevCord.toast('error', data.error || 'Could not load roles');
+          }
         }
       } catch (e) {
         rSel.innerHTML = '<option value="">Could not load roles</option>';
