@@ -575,12 +575,12 @@ ${pageHead(cfg, 'Checkout — ' + listing.title)}
 </html>`;
 }
 
-export function renderMarketOrderStatusPage(cfg, order, verification = null) {
+export function renderMarketOrderStatusPage(cfg, order, verification = null, { botInviteUrl = null, pullJob = null } = {}) {
   const conf = Number(verification?.confirmations ?? order.confirmations ?? 0);
   const pct = Math.min(100, Math.round((conf / 3) * 100));
   const isApproved = order.status === 'approved';
   const isRejected = order.status === 'rejected';
-  const statusMsg = verification?.reason || verification?.error || (isApproved ? 'Payment verified with 3+ confirmations!' : 'Waiting for 3 Litecoin confirmations...');
+  const statusMsg = verification?.reason || verification?.error || (isApproved ? 'Payment verified with 3+ confirmations! Add the bot below and start your live member pull.' : 'Waiting for 3 Litecoin confirmations...');
 
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -590,7 +590,7 @@ ${pageHead(cfg, `Order #${order.id} Status`, !isApproved && !isRejected ? '<meta
   <div class="rc-vf-beam" aria-hidden="true"></div>
 
   <main class="rc-vf-wrap">
-    <div class="rc-vf-card-shell" style="max-width:520px;">
+    <div class="rc-vf-card-shell" style="max-width:${isApproved ? '660px' : '520px'};">
       <div class="rc-vf-card" style="text-align:center;">
         <span class="rc-vf-pill ${isApproved ? '' : isRejected ? 'err' : ''}">
           <span class="rc-vf-pill-dot"></span>
@@ -598,15 +598,19 @@ ${pageHead(cfg, `Order #${order.id} Status`, !isApproved && !isRejected ? '<meta
         </span>
 
         <h1 class="rc-vf-title" style="font-size:26px;">Order #${order.id}</h1>
-        <p class="rc-vf-bio">${esc(statusMsg)}</p>
+        <p class="rc-vf-bio" style="max-width:500px;">${esc(statusMsg)}</p>
 
-        <div style="margin:18px 0 8px;display:flex;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
-          <span>Confirmations</span>
-          <strong style="color:var(--mint);">${conf} / 3 required</strong>
-        </div>
-        <div class="rc-progress-track" style="height:8px;border-radius:999px;margin-bottom:18px;">
-          <div class="rc-progress-bar ${!isApproved && !isRejected ? 'rc-shimmer-bar' : ''}" style="width:${pct}%;border-radius:999px;"></div>
-        </div>
+        ${
+          !isApproved
+            ? `<div style="margin:18px 0 8px;display:flex;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
+                <span>Confirmations</span>
+                <strong style="color:var(--mint);">${conf} / 3 required</strong>
+              </div>
+              <div class="rc-progress-track" style="height:8px;border-radius:999px;margin-bottom:18px;">
+                <div class="rc-progress-bar ${!isRejected ? 'rc-shimmer-bar' : ''}" style="width:${pct}%;border-radius:999px;"></div>
+              </div>`
+            : ''
+        }
 
         <div style="text-align:left;padding:14px 16px;border-radius:12px;background:#050706;border:1px solid var(--border-subtle);font-size:12.5px;display:grid;gap:8px;margin-bottom:18px;">
           <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-muted);">Amount Due</span><strong style="color:#fff;">$${Number(order.gross_usd).toFixed(2)} ${Number(order.expected_ltc || 0) > 0 ? `(${Number(order.expected_ltc).toFixed(6)} LTC)` : ''}</strong></div>
@@ -616,8 +620,100 @@ ${pageHead(cfg, `Order #${order.id} Status`, !isApproved && !isRejected ? '<meta
           <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">TXID</span><code class="rc-mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">${esc(order.tx_hash)}</code></div>
         </div>
 
+        ${
+          isApproved
+            ? `<div style="text-align:left;padding:16px;border-radius:14px;background:rgba(134,239,172,0.05);border:1px solid rgba(134,239,172,0.25);margin-bottom:16px;">
+                <div style="font-size:13px;font-weight:700;color:var(--mint);margin-bottom:10px;"><i class="fas fa-bolt" style="margin-right:6px;"></i>Delivery Steps</div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+                  ${
+                    botInviteUrl
+                      ? `<a href="${esc(botInviteUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost" style="flex:1;min-width:190px;"><i class="fab fa-discord"></i> 1. Add Bot to Server</a>`
+                      : `<span class="rc-btn rc-btn-ghost" style="flex:1;opacity:0.6;pointer-events:none;">Bot invite pending seller setup</span>`
+                  }
+                  <button type="button" id="rcOrderStartPullBtn" class="rc-btn rc-btn-mint" style="flex:1;min-width:190px;" onclick="rcStartOrderPull(${order.id})">
+                    <i class="fas fa-play"></i> 2. ${pullJob ? 'Pull Running / Watch' : 'Start Live Pull'}
+                  </button>
+                </div>
+
+                <!-- Live Counters -->
+                <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-bottom:10px;text-align:center;">
+                  <div style="padding:8px 4px;border-radius:8px;background:#050706;border:1px solid var(--border-subtle);"><div id="opAdded" style="font-size:16px;font-weight:700;color:#86efac;">${Number(pullJob?.restored || 0)}</div><div style="font-size:10px;color:var(--text-muted);">Added</div></div>
+                  <div style="padding:8px 4px;border-radius:8px;background:#050706;border:1px solid var(--border-subtle);"><div id="opSkip" style="font-size:16px;font-weight:700;color:#fcd34d;">${Number(pullJob?.skipped || 0)}</div><div style="font-size:10px;color:var(--text-muted);">Skipped</div></div>
+                  <div style="padding:8px 4px;border-radius:8px;background:#050706;border:1px solid var(--border-subtle);"><div id="opMax" style="font-size:16px;font-weight:700;color:#fb923c;">${Number(pullJob?.max_guilds || 0)}</div><div style="font-size:10px;color:var(--text-muted);">Max 100</div></div>
+                  <div style="padding:8px 4px;border-radius:8px;background:#050706;border:1px solid var(--border-subtle);"><div id="opDeauth" style="font-size:16px;font-weight:700;color:#f87171;">${Number(pullJob?.deauthorized || 0)}</div><div style="font-size:10px;color:var(--text-muted);">Deauth</div></div>
+                  <div style="padding:8px 4px;border-radius:8px;background:#050706;border:1px solid var(--border-subtle);"><div id="opFail" style="font-size:16px;font-weight:700;color:#ef4444;">${Number(pullJob?.failed || 0)}</div><div style="font-size:10px;color:var(--text-muted);">Failed</div></div>
+                </div>
+
+                <div class="rc-progress-track" style="height:6px;border-radius:999px;margin-bottom:10px;">
+                  <div id="opBar" class="rc-progress-bar" style="width:${pullJob?.total ? Math.round((pullJob.processed / pullJob.total) * 100) : 0}%;border-radius:999px;"></div>
+                </div>
+
+                <!-- Live Terminal Console -->
+                <div id="opConsole" style="height:210px;overflow-y:auto;padding:10px 12px;border-radius:10px;background:#020403;border:1px solid #1b221e;font-family:'JetBrains Mono',monospace;font-size:11.5px;line-height:1.55;color:#9ea8a2;">
+                  <div style="color:#5c6861;">&gt; Ready. Click "2. Start Live Pull" after inviting the bot to Guild ${esc(order.target_guild_id)}.</div>
+                </div>
+              </div>
+              <script>
+                (function(){
+                  var activeJob = ${JSON.stringify(order.pull_job_id || '')};
+                  var pollTimer = null;
+                  function escHtml(s){ return String(s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+                  function renderLogs(logs){
+                    var box = document.getElementById('opConsole');
+                    if (!box || !Array.isArray(logs) || !logs.length) return;
+                    box.innerHTML = logs.map(function(l){
+                      var col = l.t==='added'?'#86efac':l.t==='skip'?'#fcd34d':l.t==='max'?'#fb923c':'#f87171';
+                      var tag = l.t==='added'?'ADDED':l.t==='skip'?'SKIP':l.t==='max'?'MAX 100':l.t==='deauth'?'DEAUTH':'FAIL';
+                      return '<div><span style="color:'+col+';font-weight:700;">['+tag+']</span> <span style="color:#e5eae7;">'+escHtml(l.u)+'</span> <span style="color:#5c6861;">('+escHtml(l.id)+')</span> &mdash; '+escHtml(l.msg)+'</div>';
+                    }).join('');
+                    box.scrollTop = box.scrollHeight;
+                  }
+                  async function poll(){
+                    if (!activeJob) return;
+                    try {
+                      var res = await fetch('/api/market/order-pull-status?order_id=${order.id}&job_id='+encodeURIComponent(activeJob)+'&_t='+Date.now(), { cache:'no-store' });
+                      var d = await res.json();
+                      if (!d || d.error && !d.done) return;
+                      document.getElementById('opAdded').textContent = d.restored || 0;
+                      document.getElementById('opSkip').textContent = d.skipped || 0;
+                      document.getElementById('opMax').textContent = d.max_guilds || 0;
+                      document.getElementById('opDeauth').textContent = d.deauthorized || 0;
+                      document.getElementById('opFail').textContent = d.failed || 0;
+                      var pct = d.total ? Math.min(100, Math.round((d.processed / d.total) * 100)) : 0;
+                      document.getElementById('opBar').style.width = pct + '%';
+                      renderLogs(d.logs || []);
+                      if (d.done && pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+                    } catch (e) {}
+                  }
+                  window.rcStartOrderPull = async function(oid){
+                    var btn = document.getElementById('rcOrderStartPullBtn');
+                    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Starting...'; }
+                    try {
+                      var res = await fetch('/market/order/' + oid + '/pull', { method:'POST' });
+                      var d = await res.json();
+                      if (d.ok && d.job_id) {
+                        activeJob = d.job_id;
+                        document.getElementById('opConsole').innerHTML = '<div style="color:#86efac;">&gt; Live pull started (Job '+escHtml(d.job_id)+'). Streaming members...</div>';
+                        if (pollTimer) clearInterval(pollTimer);
+                        poll();
+                        pollTimer = setInterval(poll, 1200);
+                        if (btn) btn.innerHTML = '<i class="fas fa-sync-alt fa-spin"></i> Pulling Live...';
+                      } else {
+                        document.getElementById('opConsole').innerHTML = '<div style="color:#f87171;">[ERROR] '+escHtml(d.error||'Could not start pull')+'</div>';
+                        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-play"></i> Retry Start Pull'; }
+                      }
+                    } catch (e) {
+                      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-play"></i> Retry Start Pull'; }
+                    }
+                  };
+                  if (activeJob) { poll(); pollTimer = setInterval(poll, 1200); }
+                })();
+              </script>`
+            : ''
+        }
+
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-          <a href="${esc(appPath(cfg, `/market/order/${order.id}`))}" class="rc-btn rc-btn-mint"><i class="fas fa-sync-alt"></i> Check On-Chain Now</a>
+          ${!isApproved && !isRejected ? `<a href="${esc(appPath(cfg, `/market/order/${order.id}`))}" class="rc-btn rc-btn-mint"><i class="fas fa-sync-alt"></i> Check On-Chain Now</a>` : ''}
           <a href="${esc(appPath(cfg, '/market'))}" class="rc-btn rc-btn-ghost">Back to Marketplace</a>
         </div>
         ${!isApproved && !isRejected ? `<div class="rc-vf-note" style="margin-top:14px;">Auto-checking every 30 seconds until 3 confirmations arrive.</div>` : ''}

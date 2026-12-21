@@ -355,15 +355,37 @@ window.RevCord = (function () {
       }
 
       const jobId = data.job_id;
+      const escHtml = function (s) {
+        return String(s || '').replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+      };
       pullPollTimer = setInterval(async function () {
         try {
-          const sr = await fetch('/api/ui/pull-status?job_id=' + encodeURIComponent(jobId));
+          const sr = await fetch('/api/ui/pull-status?job_id=' + encodeURIComponent(jobId) + '&_t=' + Date.now(), { cache: 'no-store' });
           const st = await sr.json();
           const pct = st.total > 0 ? Math.min(100, Math.round((st.processed / st.total) * 100)) : (st.done ? 100 : 0);
           if (progBar) progBar.style.width = Math.max(4, pct) + '%';
           if (progPct) progPct.textContent = pct + '%';
           if (progText) {
-            progText.textContent = 'Restored ' + (st.restored || 0) + ' / ' + (st.total || 0) + (st.skipped ? ' (' + st.skipped + ' skipped)' : '');
+            progText.textContent = 'Restored ' + (st.restored || 0) + ' / ' + (st.total || 0) + (st.skipped ? ' (' + st.skipped + ' skipped)' : '') + (st.max_guilds ? ' • ' + st.max_guilds + ' max-100' : '');
+          }
+          const cAdded = document.getElementById('pmAdded');
+          const cSkip = document.getElementById('pmSkip');
+          const cMax = document.getElementById('pmMax');
+          const cDeauth = document.getElementById('pmDeauth');
+          const cFail = document.getElementById('pmFail');
+          if (cAdded) cAdded.textContent = st.restored || 0;
+          if (cSkip) cSkip.textContent = st.skipped || 0;
+          if (cMax) cMax.textContent = st.max_guilds || 0;
+          if (cDeauth) cDeauth.textContent = st.deauthorized || 0;
+          if (cFail) cFail.textContent = st.failed || 0;
+          const con = document.getElementById('rcPullConsole');
+          if (con && Array.isArray(st.logs) && st.logs.length) {
+            con.innerHTML = st.logs.map(function (l) {
+              const col = l.t === 'added' ? '#86efac' : l.t === 'skip' ? '#fcd34d' : l.t === 'max' ? '#fb923c' : '#f87171';
+              const tag = l.t === 'added' ? 'ADDED' : l.t === 'skip' ? 'SKIP' : l.t === 'max' ? 'MAX 100' : l.t === 'deauth' ? 'DEAUTH' : 'FAIL';
+              return '<div><span style="color:' + col + ';font-weight:700;">[' + tag + ']</span> <span style="color:#e5eae7;">' + escHtml(l.u) + '</span> <span style="color:#5c6861;">(' + escHtml(l.id) + ')</span> &mdash; ' + escHtml(l.msg) + '</div>';
+            }).join('');
+            con.scrollTop = con.scrollHeight;
           }
           if (st.done) {
             cancelPullPoll();
@@ -374,10 +396,7 @@ window.RevCord = (function () {
             if (st.ok) {
               if (progBar) progBar.style.width = '100%';
               if (progPct) progPct.textContent = '100%';
-              toast('success', 'Pulled ' + st.restored + ' / ' + st.total + ' members' + (st.skipped ? ', ' + st.skipped + ' already present' : '') + (st.deauthorized ? ', ' + st.deauthorized + ' deauthorized' : ''));
-              if (st.restored > 0 || st.deauthorized > 0) {
-                setTimeout(function () { window.location.reload(); }, 1400);
-              }
+              toast('success', 'Pulled ' + st.restored + ' / ' + st.total + ' members' + (st.skipped ? ', ' + st.skipped + ' already present' : '') + (st.max_guilds ? ', ' + st.max_guilds + ' max 100 servers' : '') + (st.deauthorized ? ', ' + st.deauthorized + ' deauthorized' : ''));
             } else {
               toast('error', st.error || 'Pull finished with errors');
             }
@@ -389,7 +408,7 @@ window.RevCord = (function () {
             startBtn.innerHTML = 'Start Pulling';
           }
         }
-      }, 700);
+      }, 900);
     } catch (e) {
       toast('error', 'Request failed');
       if (startBtn) {

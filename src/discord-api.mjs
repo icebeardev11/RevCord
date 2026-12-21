@@ -563,8 +563,25 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   let restored = 0;
   let skipped = 0;
   let deauthorized = 0;
+  let failed = 0;
+  let maxGuilds = 0;
   let processed = 0;
   let lastError = null;
+  const logs = [];
+  const pushLog = (t, member, msg) => {
+    logs.push({
+      t,
+      u: String(member?.discord_username || 'Member').slice(0, 32),
+      id: String(member?.userid || ''),
+      msg: String(msg || '').slice(0, 90),
+    });
+    if (logs.length > 100) logs.shift();
+  };
+  const emitProgress = async (done = false) => {
+    if (onProgress) {
+      await onProgress({ processed, restored, skipped, deauthorized, failed, maxGuilds, logs, total: members.length, done });
+    }
+  };
   const targetObj = { guildid: targetGuildId, roleIds };
 
   try {
@@ -576,13 +593,25 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
         if (exists) {
           skipped++;
           processed++;
-          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          pushLog('skip', member, 'Already in server');
+          await emitProgress(false);
           continue;
         }
       }
 
       let joinRes = await addUserToGuild(cfg, botCfg.botToken, member, targetObj);
       if (!joinRes.ok) {
+        const errStr = String(joinRes.error || '');
+        // Discord error 30001: user has hit the maximum 100 servers limit
+        if (errStr.includes('[30001]') || /maximum number of guilds|100 servers/i.test(errStr)) {
+          maxGuilds++;
+          failed++;
+          processed++;
+          lastError = errStr;
+          pushLog('max', member, 'Max 100 servers reached');
+          await emitProgress(false);
+          continue;
+        }
         const refRes = await refreshUserToken(cfg, db, botCfg, member);
         if (refRes.status === 400 || refRes.status === 401) {
           await db.run('UPDATE members SET authorized = 0 WHERE id = ?', member.id);
@@ -601,33 +630,45 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
           }
           deauthorized++;
           processed++;
-          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          pushLog('deauth', member, 'Token revoked / Deauthorized');
+          await emitProgress(false);
           continue;
         }
         if (!refRes.ok) {
+          failed++;
           lastError = `Token refresh HTTP ${refRes.status}`;
           processed++;
-          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          pushLog('fail', member, lastError);
+          await emitProgress(false);
           continue;
         }
         joinRes = await addUserToGuild(cfg, botCfg.botToken, member, targetObj);
         if (!joinRes.ok) {
-          lastError = joinRes.error;
+          const retryErr = String(joinRes.error || '');
+          if (retryErr.includes('[30001]') || /maximum number of guilds|100 servers/i.test(retryErr)) {
+            maxGuilds++;
+            pushLog('max', member, 'Max 100 servers reached');
+          } else {
+            pushLog('fail', member, retryErr || 'Failed to add');
+          }
+          failed++;
+          lastError = retryErr;
           processed++;
-          if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+          await emitProgress(false);
           continue;
         }
       }
       restored++;
       processed++;
-      if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: false });
+      pushLog('added', member, joinRes.alreadyInGuild ? 'Already in guild (verified)' : 'Added to server');
+      await emitProgress(false);
       await sleep(delayMs);
     }
 
     await addAuditLog(
       serverRow.owner,
       'pull',
-      `Pulled ${restored}/${members.length} members from ${serverRow.name} into guild ${targetGuildId} (${skipped} skipped, ${deauthorized} deauth)`,
+      `Pulled ${restored}/${members.length} members from ${serverRow.name} into guild ${targetGuildId} (${skipped} skipped, ${maxGuilds} max-100, ${deauthorized} deauth, ${failed} failed)`,
       { serverId: serverRow.id, guildid: targetGuildId, countValue: restored }
     );
 
@@ -643,16 +684,17 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
           { name: `${em.globe || '🌐'} Destination Guild`, value: `\`${targetGuildId}\``, inline: true },
           { name: `${em.users || '👥'} Restored`, value: `**${restored}** / ${members.length}`, inline: true },
           { name: `${em.sparkle || '✨'} Skipped`, value: `${skipped}`, inline: true },
+          { name: 'Max 100 Servers', value: `${maxGuilds}`, inline: true },
           { name: `${em.lock || '🔒'} Deauthorized`, value: `${deauthorized}`, inline: true },
         ],
       }]);
     }
 
-    if (onProgress) await onProgress({ processed, restored, skipped, deauthorized, total: members.length, done: true });
-    return { ok: true, restored, total: members.length, skipped, deauthorized, lastError };
+    await emitProgress(true);
+    return { ok: true, restored, total: members.length, skipped, deauthorized, failed, maxGuilds, logs, lastError };
   } catch (err) {
     await logError('PullMembers', 'discord-api.pullServerMembers', err?.message || String(err));
-    return { ok: false, error: err?.message || 'Unexpected pull failure', restored, total: members.length, skipped, deauthorized };
+    return { ok: false, error: err?.message || 'Unexpected pull failure', restored, total: members.length, skipped, deauthorized, failed, maxGuilds, logs };
   }
 }
 

@@ -94,7 +94,14 @@ const BLACKLIST_EXTRA_COLS = [
 const MARKET_ORDER_EXTRA_COLS = [
   ['expected_ltc', 'DOUBLE PRECISION NOT NULL DEFAULT 0'],
   ['received_ltc', 'DOUBLE PRECISION NOT NULL DEFAULT 0'],
-  ['confirmations', 'INTEGER NOT NULL DEFAULT 0']
+  ['confirmations', 'INTEGER NOT NULL DEFAULT 0'],
+  ['pull_job_id', 'TEXT DEFAULT NULL']
+];
+
+const PULL_JOB_EXTRA_COLS = [
+  ['failed', 'INTEGER NOT NULL DEFAULT 0'],
+  ['max_guilds', 'INTEGER NOT NULL DEFAULT 0'],
+  ['log_json', "TEXT NOT NULL DEFAULT '[]'"]
 ];
 
 function normalizeParams(params) {
@@ -450,6 +457,7 @@ async function createSqliteAdapter() {
   for (const [col, def] of MEMBER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'members', col, def);
   for (const [col, def] of BLACKLIST_EXTRA_COLS) ensureSqliteColumn(rawDb, 'blacklist', col, def);
   for (const [col, def] of MARKET_ORDER_EXTRA_COLS) ensureSqliteColumn(rawDb, 'market_orders', col, def);
+  for (const [col, def] of PULL_JOB_EXTRA_COLS) ensureSqliteColumn(rawDb, 'pull_jobs', col, def);
 
   return {
     isPg: false,
@@ -528,10 +536,14 @@ function normalizePgConnectionString(rawUrl) {
       ) AS has_bl_cols,
       EXISTS (
         SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'market_orders' AND column_name = 'confirmations'
-      ) AS has_order_ltc_cols
+        WHERE table_schema = 'public' AND table_name = 'market_orders' AND column_name = 'pull_job_id'
+      ) AS has_order_ltc_cols,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'pull_jobs' AND column_name = 'log_json'
+      ) AS has_pull_log_cols
   `);
-  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_magic && check.rows[0]?.has_market_listings && check.rows[0]?.has_market_orders && check.rows[0]?.has_market_payouts && check.rows[0]?.has_user_oauth && check.rows[0]?.has_user_market && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols && check.rows[0]?.has_order_ltc_cols);
+  const schemaOk = Boolean(check.rows[0]?.has_backups && check.rows[0]?.has_teams && check.rows[0]?.has_magic && check.rows[0]?.has_market_listings && check.rows[0]?.has_market_orders && check.rows[0]?.has_market_payouts && check.rows[0]?.has_user_oauth && check.rows[0]?.has_user_market && check.rows[0]?.has_srv_cols && check.rows[0]?.has_bl_cols && check.rows[0]?.has_order_ltc_cols && check.rows[0]?.has_pull_log_cols);
   if (!schemaOk) {
     const client = await pool.connect();
     try {
@@ -542,7 +554,8 @@ function normalizePgConnectionString(rawUrl) {
         ...SERVER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE servers ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
         ...MEMBER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE members ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
         ...BLACKLIST_EXTRA_COLS.map(([col, def]) => `ALTER TABLE blacklist ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
-        ...MARKET_ORDER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
+        ...MARKET_ORDER_EXTRA_COLS.map(([col, def]) => `ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS "${col}" ${def};`),
+        ...PULL_JOB_EXTRA_COLS.map(([col, def]) => `ALTER TABLE pull_jobs ADD COLUMN IF NOT EXISTS "${col}" ${def};`)
       ];
       await client.query(alterStmts.join('\n'));
     } finally {

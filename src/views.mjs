@@ -710,12 +710,22 @@ ${pageHead(cfg, title, '<meta name="robots" content="noindex,nofollow">')}
       <span>Prevent duplicate members</span>
     </label>
 
-    <div id="rcPullProgressBox" style="display:none;margin-bottom:16px;padding:12px 14px;border-radius:6px;background:var(--bg-canvas);border:1px solid var(--border-subtle);">
-      <div style="display:flex;justify-content:space-between;font-size:13.5px;color:var(--text-secondary);">
+    <div id="rcPullProgressBox" style="display:none;margin-bottom:16px;padding:12px 14px;border-radius:11px;background:#050706;border:1px solid var(--border-subtle);">
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-secondary);">
         <span id="rcPullProgressText">Starting pull...</span>
         <span id="rcPullProgressPct">0%</span>
       </div>
-      <div class="rc-progress-track"><div id="rcPullProgressBar" class="rc-progress-bar"></div></div>
+      <div class="rc-progress-track" style="margin:8px 0 10px;"><div id="rcPullProgressBar" class="rc-progress-bar"></div></div>
+      <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-bottom:8px;text-align:center;">
+        <div style="padding:5px 2px;border-radius:7px;background:#090c0b;border:1px solid var(--border-subtle);"><div id="pmAdded" style="font-size:13px;font-weight:700;color:#86efac;">0</div><div style="font-size:9.5px;color:var(--text-muted);">Added</div></div>
+        <div style="padding:5px 2px;border-radius:7px;background:#090c0b;border:1px solid var(--border-subtle);"><div id="pmSkip" style="font-size:13px;font-weight:700;color:#fcd34d;">0</div><div style="font-size:9.5px;color:var(--text-muted);">Skip</div></div>
+        <div style="padding:5px 2px;border-radius:7px;background:#090c0b;border:1px solid var(--border-subtle);"><div id="pmMax" style="font-size:13px;font-weight:700;color:#fb923c;">0</div><div style="font-size:9.5px;color:var(--text-muted);">Max 100</div></div>
+        <div style="padding:5px 2px;border-radius:7px;background:#090c0b;border:1px solid var(--border-subtle);"><div id="pmDeauth" style="font-size:13px;font-weight:700;color:#f87171;">0</div><div style="font-size:9.5px;color:var(--text-muted);">Deauth</div></div>
+        <div style="padding:5px 2px;border-radius:7px;background:#090c0b;border:1px solid var(--border-subtle);"><div id="pmFail" style="font-size:13px;font-weight:700;color:#ef4444;">0</div><div style="font-size:9.5px;color:var(--text-muted);">Fail</div></div>
+      </div>
+      <div id="rcPullConsole" style="height:150px;overflow-y:auto;padding:8px 10px;border-radius:8px;background:#020403;border:1px solid #1b221e;font-family:'JetBrains Mono',monospace;font-size:11px;line-height:1.5;color:#9ea8a2;">
+        <div style="color:#5c6861;">&gt; Waiting for pull output...</div>
+      </div>
     </div>
 
     <div style="display:flex;justify-content:flex-end;gap:10px;">

@@ -642,11 +642,14 @@ export async function handleWebRequest(req, res) {
           },
           onProgress: async (p) => {
             await db.run(
-              'UPDATE pull_jobs SET processed = ?, restored = ?, skipped = ?, deauthorized = ?, total = ?, done = ?, updated_at = ? WHERE id = ?',
+              'UPDATE pull_jobs SET processed = ?, restored = ?, skipped = ?, deauthorized = ?, failed = ?, max_guilds = ?, log_json = ?, total = ?, done = ?, updated_at = ? WHERE id = ?',
               p.processed,
               p.restored,
               p.skipped,
               p.deauthorized,
+              Number(p.failed || 0),
+              Number(p.maxGuilds || 0),
+              JSON.stringify(Array.isArray(p.logs) ? p.logs : []),
               p.total,
               p.done ? 1 : 0,
               Date.now(),
@@ -655,11 +658,14 @@ export async function handleWebRequest(req, res) {
           },
         }).then(async (result) => {
           await db.run(
-            'UPDATE pull_jobs SET ok = ?, restored = COALESCE(?, restored), skipped = COALESCE(?, skipped), deauthorized = COALESCE(?, deauthorized), total = COALESCE(?, total), error = ?, last_error = ?, done = 1, updated_at = ? WHERE id = ?',
+            'UPDATE pull_jobs SET ok = ?, restored = COALESCE(?, restored), skipped = COALESCE(?, skipped), deauthorized = COALESCE(?, deauthorized), failed = COALESCE(?, failed), max_guilds = COALESCE(?, max_guilds), log_json = COALESCE(?, log_json), total = COALESCE(?, total), error = ?, last_error = ?, done = 1, updated_at = ? WHERE id = ?',
             result.ok ? 1 : 0,
             result.restored ?? null,
             result.skipped ?? null,
             result.deauthorized ?? null,
+            result.failed ?? null,
+            result.maxGuilds ?? null,
+            Array.isArray(result.logs) ? JSON.stringify(result.logs) : null,
             result.total ?? null,
             result.error || null,
             result.lastError || null,
@@ -686,6 +692,13 @@ export async function handleWebRequest(req, res) {
       if (!job || job.owner !== currentUser.username) {
         return sendJson(res, { ok: false, error: 'Pull job not found' }, 404);
       }
+      let parsedLogs = [];
+      try {
+        parsedLogs = JSON.parse(job.log_json || '[]');
+      } catch {
+        parsedLogs = [];
+      }
+      res.setHeader('Cache-Control', 'no-store');
       return sendJson(res, {
         ok: Boolean(job.ok),
         job_id: job.id,
@@ -693,6 +706,9 @@ export async function handleWebRequest(req, res) {
         restored: job.restored,
         skipped: job.skipped,
         deauthorized: job.deauthorized,
+        failed: Number(job.failed || 0),
+        max_guilds: Number(job.max_guilds || 0),
+        logs: parsedLogs,
         total: job.total,
         done: Boolean(job.done),
         aborted: Boolean(job.aborted),
@@ -1883,7 +1899,104 @@ export async function handleWebRequest(req, res) {
             order = (await db.get('SELECT * FROM market_orders WHERE id = ?', oid)) || order;
           }
         }
-        return sendHtml(res, renderMarketOrderStatusPage(cfg, order, verification));
+        let botInviteUrl = null;
+        let pullJob = null;
+        if (order.status === 'approved') {
+          const listing = await db.get('SELECT * FROM market_listings WHERE id = ?', order.listing_id);
+          if (listing) {
+            const srv = await db.get('SELECT * FROM servers WHERE id = ?', listing.server_id);
+            if (srv) {
+              const botCfg = await resolveServerBotConfig(db, cfg, srv);
+              if (botCfg?.clientId) {
+                botInviteUrl = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(botCfg.clientId)}&permissions=268435457&scope=bot%20applications.commands&guild_id=${encodeURIComponent(order.target_guild_id || '')}`;
+              }
+            }
+          }
+          if (order.pull_job_id) {
+            pullJob = await db.get('SELECT * FROM pull_jobs WHERE id = ?', order.pull_job_id);
+          }
+        }
+        return sendHtml(res, renderMarketOrderStatusPage(cfg, order, verification, { botInviteUrl, pullJob }));
+      }
+
+      // Buyer Order Start Live Pull (POST /market/order/:id/pull) — strictly requires approved (3+ conf) order
+      const marketOrderPullMatch = pathname.match(/^\/market\/order\/(\d+)\/pull\/?$/);
+      if (marketOrderPullMatch && req.method === 'POST') {
+        const oid = Number(marketOrderPullMatch[1]);
+        const order = await db.get('SELECT * FROM market_orders WHERE id = ?', oid);
+        if (!order) return sendJson(res, { ok: false, error: 'Order not found' }, 404);
+        if (order.status !== 'approved') return sendJson(res, { ok: false, error: 'Payment not confirmed yet (requires 3 LTC confirmations).' }, 403);
+        if (order.pull_job_id) {
+          return sendJson(res, { ok: true, job_id: order.pull_job_id, resumed: true });
+        }
+        const listing = await db.get('SELECT * FROM market_listings WHERE id = ?', order.listing_id);
+        const srv = listing ? await db.get('SELECT * FROM servers WHERE id = ? AND deleted_at IS NULL', listing.server_id) : null;
+        if (!srv || !srv.guildid) return sendJson(res, { ok: false, error: 'Seller source server unavailable.' }, 400);
+
+        const jobId = `ord_${oid}_${crypto.randomBytes(6).toString('hex')}`;
+        const expectedTotal = Math.max(0, Number(order.quantity || 100));
+        await db.run(
+          `INSERT INTO pull_jobs (id, owner, server_id, processed, restored, skipped, deauthorized, failed, max_guilds, log_json, total, done, aborted, ok, updated_at)
+           VALUES (?, ?, ?, 0, 0, 0, 0, 0, 0, '[]', ?, 0, 0, 0, ?)`,
+          jobId,
+          order.seller,
+          srv.id,
+          expectedTotal,
+          Date.now()
+        );
+        await db.run('UPDATE market_orders SET pull_job_id = ? WHERE id = ?', jobId, oid);
+
+        runBackground(
+          pullServerMembers(cfg, db, srv, {
+            targetGuildId: String(order.target_guild_id),
+            limit: expectedTotal,
+            delaySeconds: 0.25,
+            preventDuplicates: true,
+            onProgress: async (p) => {
+              await db.run(
+                'UPDATE pull_jobs SET processed = ?, restored = ?, skipped = ?, deauthorized = ?, failed = ?, max_guilds = ?, log_json = ?, total = ?, done = ?, updated_at = ? WHERE id = ?',
+                p.processed, p.restored, p.skipped, p.deauthorized, Number(p.failed || 0), Number(p.maxGuilds || 0),
+                JSON.stringify(Array.isArray(p.logs) ? p.logs : []), p.total, p.done ? 1 : 0, Date.now(), jobId
+              );
+            },
+          }).then(async (result) => {
+            await db.run(
+              'UPDATE pull_jobs SET ok = ?, restored = COALESCE(?, restored), skipped = COALESCE(?, skipped), deauthorized = COALESCE(?, deauthorized), failed = COALESCE(?, failed), max_guilds = COALESCE(?, max_guilds), log_json = COALESCE(?, log_json), total = COALESCE(?, total), error = ?, last_error = ?, done = 1, updated_at = ? WHERE id = ?',
+              result.ok ? 1 : 0, result.restored ?? null, result.skipped ?? null, result.deauthorized ?? null,
+              result.failed ?? null, result.maxGuilds ?? null, Array.isArray(result.logs) ? JSON.stringify(result.logs) : null,
+              result.total ?? null, result.error || null, result.lastError || null, Date.now(), jobId
+            );
+          }).catch(async (err) => {
+            await db.run('UPDATE pull_jobs SET ok = 0, error = ?, done = 1, updated_at = ? WHERE id = ?', err?.message || 'Unexpected pull failure', Date.now(), jobId);
+          })
+        );
+        return sendJson(res, { ok: true, job_id: jobId, total: expectedTotal });
+      }
+
+      // Live Order Pull Console Status Poll (GET /api/market/order-pull-status)
+      if (pathname === '/api/market/order-pull-status' && req.method === 'GET') {
+        const oid = Number(urlObj.searchParams.get('order_id') || 0);
+        const jobId = String(urlObj.searchParams.get('job_id') || '');
+        const order = await db.get('SELECT id, pull_job_id, status FROM market_orders WHERE id = ?', oid);
+        if (!order || order.pull_job_id !== jobId) return sendJson(res, { ok: false, error: 'Order pull job not found' }, 404);
+        const job = await db.get('SELECT * FROM pull_jobs WHERE id = ?', jobId);
+        if (!job) return sendJson(res, { ok: false, error: 'Pull job not found' }, 404);
+        let logs = [];
+        try { logs = JSON.parse(job.log_json || '[]'); } catch { logs = []; }
+        res.setHeader('Cache-Control', 'no-store');
+        return sendJson(res, {
+          ok: Boolean(job.ok),
+          processed: job.processed,
+          restored: job.restored,
+          skipped: job.skipped,
+          deauthorized: job.deauthorized,
+          failed: Number(job.failed || 0),
+          max_guilds: Number(job.max_guilds || 0),
+          logs,
+          total: job.total,
+          done: Boolean(job.done),
+          error: job.error || job.last_error || null,
+        });
       }
 
       // Auth wall for all Dashboard & Admin routes
