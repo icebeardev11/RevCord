@@ -432,111 +432,145 @@ export function renderServerSettingsView(
     </div>
   </div>
 
-  <!-- TAB 6: EXTRA -->
+  <!-- TAB 6: EXTRA (Clean, Simple & Clear Obsidian & Mint Layout) -->
   <div id="rcTab-extra" class="rc-tab-panel ${tab === 'extra' ? 'active' : ''}">
     <div class="rc-card">
-      <h2 class="rc-card-title">Extra</h2>
-      <p class="rc-card-sub" style="margin-bottom:18px;">Additional server configuration, alerts, gateway forwarding, and webhook routing.</p>
+      <div class="rc-card-head" style="margin-bottom:18px;">
+        <div>
+          <h2 class="rc-card-title">Extra Settings</h2>
+          <p class="rc-card-sub">Logs, role pings, post-verify redirect, and backup alerts — all in one simple place.</p>
+        </div>
+        <span class="rc-badge ${server.webhook ? 'rc-badge-blue' : 'rc-badge-neutral'}">
+          ${server.webhook ? 'Webhook Active' : 'No Webhook Yet'}
+        </span>
+      </div>
 
-      <form method="post">
+      <form method="post" style="display:flex;flex-direction:column;gap:14px;">
         ${csrfField(sess)}
         <input type="hidden" name="active_tab" value="extra">
 
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Automatic Pull</div>
-          <div class="rc-setting-row" style="margin-top:10px;margin-bottom:12px;">
+        <!-- 1. Logs & Role Pings -->
+        <div class="rc-subcard" style="margin:0;">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+            <span class="rc-ob-stat-chip"><i class="fab fa-discord"></i></span>
             <div>
-              <div class="rc-setting-row-title">Automatic Backup Target Server</div>
-              <div class="rc-setting-row-sub">Default destination Guild ID if this Discord server is raided or deleted.</div>
-            </div>
-            <button type="button" class="rc-btn rc-btn-primary rc-btn-sm" onclick='RevCord.openPullModal(${server.id}, ${JSON.stringify(server.name)}, ${JSON.stringify(server.auto_pull_guild_id || server.guildid || '')})'>Pull Now</button>
-          </div>
-          <input class="rc-input rc-mono" name="auto_pull_guild_id" pattern="([0-9]{17,20})?" value="${esc(server.auto_pull_guild_id || '')}" placeholder="Fallback Guild ID (18 digits, optional)">
-        </div>
-
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Alerts &amp; Reminders</div>
-          <div class="rc-setting-row" style="margin-top:10px;">
-            <div><div class="rc-setting-row-title">Server Deletion Alerts</div><div class="rc-setting-row-sub">Get an email notification if this server profile is deleted or suspended.</div></div>
-            <label class="rc-switch"><input type="checkbox" name="deletion_alert" value="1" ${server.deletion_alert ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
-          </div>
-          <div class="rc-setting-row">
-            <div><div class="rc-setting-row-title">Welcome Verification Reminder</div><div class="rc-setting-row-sub">Track verification reminder window for new server joins.</div></div>
-            <label class="rc-switch"><input type="checkbox" name="welcome_dm" value="1" ${server.welcome_dm ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
-          </div>
-          <div style="margin-top:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-              <span style="font-size:14px;font-weight:500;">Reminder Duration</span>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <input id="extRemInput" type="number" name="reminder_seconds" min="0" max="3600" value="${remSec}" class="rc-input" style="width:96px;text-align:center;" oninput="document.getElementById('extRemSlider').value=Math.min(600,this.value)">
-                <span style="font-size:13.5px;color:var(--text-secondary);">seconds</span>
-              </div>
-            </div>
-            <input id="extRemSlider" type="range" class="rc-slider" min="0" max="600" value="${Math.min(600, remSec)}" oninput="document.getElementById('extRemInput').value=this.value">
-          </div>
-        </div>
-
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Advanced</div>
-          <div class="rc-form-grid" style="margin-top:12px;">
-            <div class="rc-form-group" style="margin-bottom:0;">
-              <label class="rc-label">Gateway Discord Server (Optional)</label>
-              <input class="rc-input rc-mono" name="gateway_guild_id" pattern="([0-9]{17,20})?" value="${esc(server.gateway_guild_id || '')}" placeholder="Extra Guild ID to add verified users to">
-              <div class="rc-help">Also adds verified members to this second Discord server automatically.</div>
-            </div>
-            <div class="rc-form-group" style="margin-bottom:0;">
-              <label class="rc-label">Redirect URL after verification</label>
-              <input class="rc-input" type="url" name="redirecturl" value="${esc(server.redirecturl || '')}" placeholder="https://your-site.com">
-              <div class="rc-help">Send members to this URL automatically after verification finishes.</div>
+              <div class="rc-subcard-title" style="margin:0;">1. Log Channel &amp; Role Pings</div>
+              <div class="rc-subcard-sub" style="margin:2px 0 0;">Send verification logs to Discord and optionally ping staff roles.</div>
             </div>
           </div>
-        </div>
-
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Channel Configuration</div>
-          <div class="rc-subcard-sub">Route verification logs and role pings cleanly to your Discord server.</div>
 
           <div class="rc-form-grid">
-            <div class="rc-form-group">
-              <label class="rc-label">Auto-Connect Log Channel Webhook</label>
+            <div class="rc-form-group" style="margin-bottom:12px;">
+              <label class="rc-label">Quick Connect Channel</label>
               <div style="display:flex;gap:8px;">
                 <select name="webhook_channel_id" class="rc-select" ${channels && channels.length ? '' : 'disabled'}>
                   ${
                     channels && channels.length
                       ? channels.map((c) => `<option value="${esc(c.id)}">#${esc(c.name)}</option>`).join('')
-                      : '<option value="">Invite bot to select channel</option>'
+                      : '<option value="">Invite bot to load channels</option>'
                   }
                 </select>
-                <button type="submit" name="connect_webhook_channel" value="1" class="rc-btn rc-btn-primary rc-btn-sm" ${channels && channels.length ? '' : 'disabled'}><i class="fab fa-discord"></i> Connect</button>
+                <button type="submit" name="connect_webhook_channel" value="1" class="rc-btn rc-btn-mint rc-btn-sm" ${channels && channels.length ? '' : 'disabled'}>Connect</button>
               </div>
             </div>
-            <div class="rc-form-group">
-              <label class="rc-label">Discord Webhook URL</label>
+            <div class="rc-form-group" style="margin-bottom:12px;">
+              <label class="rc-label">Or Paste Webhook URL</label>
               <input class="rc-input" type="url" name="webhook" value="${esc(server.webhook || '')}" placeholder="https://discord.com/api/webhooks/...">
             </div>
           </div>
 
-          <div class="rc-form-grid" style="margin-top:4px;">
+          <div class="rc-form-grid">
             <div class="rc-form-group" style="margin-bottom:0;">
-              <label class="rc-label">Notify role for successful verifications</label>
+              <label class="rc-label">Ping on Verified Member</label>
               <select name="notify_verify_role_id" class="rc-select">
-                <option value="">None (Do not ping)</option>
+                <option value="">No ping</option>
                 ${(roles || []).map((r) => `<option value="${esc(r.id)}" ${String(r.id) === String(server.notify_verify_role_id || '') ? 'selected' : ''}>@${esc(r.name)}</option>`).join('')}
               </select>
             </div>
             <div class="rc-form-group" style="margin-bottom:0;">
-              <label class="rc-label">Notify role for blocked events</label>
+              <label class="rc-label">Ping on Blocked / Flagged</label>
               <select name="notify_block_role_id" class="rc-select">
-                <option value="">None (Do not ping)</option>
+                <option value="">No ping</option>
                 ${(roles || []).map((r) => `<option value="${esc(r.id)}" ${String(r.id) === String(server.notify_block_role_id || '') ? 'selected' : ''}>@${esc(r.name)}</option>`).join('')}
               </select>
             </div>
           </div>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          ${botInviteUrl ? `<a href="${esc(botInviteUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost" style="width:100%;"><i class="fab fa-discord"></i> Invite bot to Discord server</a>` : ''}
-          <button type="submit" name="save_extra" value="1" class="rc-btn rc-btn-primary" style="width:100%;">Save Changes</button>
+        <!-- 2. Redirect & Extra Servers -->
+        <div class="rc-subcard" style="margin:0;">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+            <span class="rc-ob-stat-chip"><i class="fas fa-route"></i></span>
+            <div>
+              <div class="rc-subcard-title" style="margin:0;">2. Redirect &amp; Backup Server</div>
+              <div class="rc-subcard-sub" style="margin:2px 0 0;">Optional links &amp; destination servers after a member verifies.</div>
+            </div>
+          </div>
+
+          <div class="rc-form-group" style="margin-bottom:12px;">
+            <label class="rc-label">Redirect URL after verification</label>
+            <input class="rc-input" type="url" name="redirecturl" value="${esc(server.redirecturl || '')}" placeholder="https://your-site.com (optional)">
+          </div>
+
+          <div class="rc-form-grid">
+            <div class="rc-form-group" style="margin-bottom:0;">
+              <label class="rc-label">Second (Gateway) Server ID</label>
+              <input class="rc-input rc-mono" name="gateway_guild_id" pattern="([0-9]{17,20})?" value="${esc(server.gateway_guild_id || '')}" placeholder="Optional 18-digit Guild ID">
+              <div class="rc-help">Auto-adds verified members to this extra server too.</div>
+            </div>
+            <div class="rc-form-group" style="margin-bottom:0;">
+              <label class="rc-label">Fallback Backup Server ID</label>
+              <div style="display:flex;gap:8px;">
+                <input class="rc-input rc-mono" name="auto_pull_guild_id" pattern="([0-9]{17,20})?" value="${esc(server.auto_pull_guild_id || '')}" placeholder="Optional 18-digit Guild ID">
+                <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick='RevCord.openPullModal(${server.id}, ${JSON.stringify(server.name)}, ${JSON.stringify(server.auto_pull_guild_id || server.guildid || '')})'>Pull</button>
+              </div>
+              <div class="rc-help">Quick target if your main server is ever lost.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Alerts & Reminders -->
+        <div class="rc-subcard" style="margin:0;">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+            <span class="rc-ob-stat-chip"><i class="fas fa-bell"></i></span>
+            <div>
+              <div class="rc-subcard-title" style="margin:0;">3. Alerts &amp; Reminder</div>
+              <div class="rc-subcard-sub" style="margin:2px 0 0;">Keep staff informed and remind new joins to verify.</div>
+            </div>
+          </div>
+
+          <div class="rc-setting-row">
+            <div>
+              <div class="rc-setting-row-title">Server Deletion Alerts</div>
+              <div class="rc-setting-row-sub">Email alert if this server profile is deleted or suspended.</div>
+            </div>
+            <label class="rc-switch"><input type="checkbox" name="deletion_alert" value="1" ${server.deletion_alert ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
+          </div>
+
+          <div class="rc-setting-row">
+            <div>
+              <div class="rc-setting-row-title">Welcome Verification Reminder</div>
+              <div class="rc-setting-row-sub">Remind new joins to complete verification.</div>
+            </div>
+            <label class="rc-switch"><input type="checkbox" name="welcome_dm" value="1" ${server.welcome_dm ? 'checked' : ''}><span class="rc-switch-slider"></span></label>
+          </div>
+
+          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <span style="font-size:13.5px;font-weight:500;">Reminder Delay</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input id="extRemInput" type="number" name="reminder_seconds" min="0" max="3600" value="${remSec}" class="rc-input" style="width:84px;height:32px;text-align:center;" oninput="document.getElementById('extRemSlider').value=Math.min(600,this.value)">
+                <span style="font-size:12.5px;color:var(--text-muted);">sec</span>
+              </div>
+            </div>
+            <input id="extRemSlider" type="range" class="rc-slider" min="0" max="600" value="${Math.min(600, remSec)}" oninput="document.getElementById('extRemInput').value=this.value">
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <div style="display:grid;grid-template-columns:${botInviteUrl ? 'auto 1fr' : '1fr'};gap:10px;margin-top:4px;">
+          ${botInviteUrl ? `<a href="${esc(botInviteUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-ghost"><i class="fab fa-discord"></i> Invite Bot</a>` : ''}
+          <button type="submit" name="save_extra" value="1" class="rc-btn rc-btn-mint" style="width:100%;">Save Changes</button>
         </div>
       </form>
     </div>
