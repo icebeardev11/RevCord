@@ -22,9 +22,9 @@ export function pageHead(cfg, title, extraHead = '') {
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="${esc(appPath(cfg, '/styles/css/all.min.css'))}">
-  <link rel="stylesheet" href="${esc(appPath(cfg, '/styles/revcord.css'))}">
+  <link rel="stylesheet" href="${esc(appPath(cfg, '/styles/revcord.css'))}?v=20261221b">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
-  <script src="${esc(appPath(cfg, '/assets/revcord.js'))}" defer></script>
+  <script src="${esc(appPath(cfg, '/assets/revcord.js'))}?v=20261221b" defer></script>
   ${extraHead}
 </head>`;
 }
