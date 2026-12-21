@@ -386,99 +386,132 @@ export function renderMarketLedgerView(cfg, user, { sales, payouts, filter = 'al
 export function renderPublicMarketPage(cfg, currentUser, { listings, category, sort, query }) {
   const shortBrand = String(cfg.appName || 'revcord').toLowerCase().replace(/\s+/g, '');
   const logoSrc = appPath(cfg, '/assets/revcord-logo.png');
+  const activeCat = category || 'All';
 
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
-${pageHead(cfg, 'Member Marketplace')}
-<body class="rc-hate-body">
-  <header class="rc-lx-nav" style="position:sticky;margin-bottom:0;padding-top:16px;">
-    <div class="rc-lx-nav-pill" style="max-width:960px;">
-      <a href="${esc(appPath(cfg, '/'))}" class="rc-lx-brand">
-        <img src="${esc(logoSrc)}" alt="${esc(cfg.appName)}" class="rc-lx-brand-avatar">
-        <span>${esc(shortBrand)}<span style="color:var(--mint);">.</span></span>
-      </a>
-      <nav class="rc-lx-links">
-        <a href="${esc(appPath(cfg, '/'))}">Home</a>
-        <a href="${esc(appPath(cfg, '/market'))}" style="color:var(--mint);">Marketplace</a>
-        <a href="${esc(appPath(cfg, '/dashboard/market'))}">Sell Members</a>
-      </nav>
-      <div class="rc-lx-nav-actions">
-        <a href="${esc(appPath(cfg, currentUser ? '/dashboard' : '/login/'))}" class="rc-lx-btn-mint">${currentUser ? 'Dashboard' : 'Sign in'}</a>
+${pageHead(cfg, 'Marketplace')}
+<body style="margin:0;background:#070808;color:#eceeed;font-family:'Inter',-apple-system,sans-serif;font-feature-settings:'cv02','cv03','cv04','cv11';">
+  <!-- Minimal Top Bar -->
+  <header style="position:sticky;top:0;z-index:40;background:rgba(7,8,8,0.88);backdrop-filter:blur(12px);border-bottom:1px solid #1b1e1d;">
+    <div style="max-width:1120px;margin:0 auto;padding:0 24px;height:56px;display:flex;align-items:center;justify-content:space-between;gap:16px;">
+      <div style="display:flex;align-items:center;gap:28px;">
+        <a href="${esc(appPath(cfg, '/'))}" style="display:inline-flex;align-items:center;gap:8px;color:#fff;font-weight:700;font-size:15px;letter-spacing:-0.03em;text-decoration:none;">
+          <img src="${esc(logoSrc)}" alt="" style="width:22px;height:22px;border-radius:5px;">
+          <span>${esc(shortBrand)}</span>
+        </a>
+        <nav style="display:flex;align-items:center;gap:20px;font-size:13px;">
+          <a href="${esc(appPath(cfg, '/market'))}" style="color:#fff;font-weight:500;">Marketplace</a>
+          <a href="${esc(appPath(cfg, '/dashboard/market'))}" style="color:#858d89;">Sell</a>
+          <a href="${esc(appPath(cfg, '/dashboard/market/ledger'))}" style="color:#858d89;">Ledger</a>
+        </nav>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        ${
+          currentUser
+            ? `<a href="${esc(appPath(cfg, '/dashboard'))}" style="height:32px;padding:0 13px;border-radius:7px;border:1px solid #262b29;background:#111413;color:#eceeed;font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;">Dashboard</a>`
+            : `<a href="${esc(appPath(cfg, '/login/'))}" style="height:32px;padding:0 12px;color:#9aa29e;font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;">Sign in</a>
+               <a href="${esc(appPath(cfg, '/register/'))}" style="height:32px;padding:0 14px;border-radius:7px;background:#f4f4f5;color:#09090b;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;">Get started</a>`
+        }
       </div>
     </div>
   </header>
 
-  <main class="rc-hate-wrap" style="padding:48px 24px 90px;max-width:1100px;">
-    <div style="margin-bottom:28px;">
-      <div style="display:inline-flex;align-items:center;gap:7px;padding:4px 12px;border-radius:999px;background:var(--mint-soft);border:1px solid var(--border-mint);font-size:11px;font-weight:600;color:var(--mint);margin-bottom:12px;">
-        <span style="width:6px;height:6px;border-radius:999px;background:var(--mint);"></span> VERIFIED LTC MARKETPLACE
+  <main style="max-width:1120px;margin:0 auto;padding:36px 24px 80px;">
+    <!-- Header Row -->
+    <div style="display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:24px;">
+      <div>
+        <h1 style="margin:0 0 6px;font-size:26px;font-weight:700;letter-spacing:-0.03em;color:#f5f7f6;">Member Marketplace</h1>
+        <p style="margin:0;font-size:13.5px;color:#858d89;">Buy verified Discord members via LTC. Orders confirm automatically after 3 network confirmations.</p>
       </div>
-      <h1 style="margin:0 0 8px;font-family:'Outfit','Inter',sans-serif;font-size:clamp(30px,4vw,44px);letter-spacing:-0.035em;">Buy Discord members</h1>
-      <p style="margin:0;color:#8c9690;font-size:15px;">Pay securely via Litecoin (LTC). All orders are verified and pulled directly to your target Discord server.</p>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:12.5px;color:#6c7470;font-variant-numeric:tabular-nums;">${listings.length} listing${listings.length === 1 ? '' : 's'}</span>
+        <a href="${esc(appPath(cfg, '/dashboard/market'))}" style="height:34px;padding:0 14px;border-radius:7px;background:#f4f4f5;color:#09090b;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px;">
+          List server
+        </a>
+      </div>
     </div>
 
-    <!-- Category Tabs -->
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+    <!-- Underline Category Tabs -->
+    <div style="display:flex;gap:22px;overflow-x:auto;border-bottom:1px solid #1b1e1d;margin-bottom:18px;">
       ${MARKET_CATEGORIES.map((c) => {
-        const active = (category || 'All') === c;
-        return `<a href="${esc(appPath(cfg, `/market?category=${encodeURIComponent(c)}&sort=${encodeURIComponent(sort || 'newest')}&q=${encodeURIComponent(query || '')}`))}" class="rc-btn rc-btn-sm ${active ? 'rc-btn-mint' : 'rc-btn-ghost'}" style="border-radius:999px;">${esc(c)}</a>`;
+        const active = activeCat === c;
+        return `<a href="${esc(appPath(cfg, `/market?category=${encodeURIComponent(c)}&sort=${encodeURIComponent(sort || 'newest')}&q=${encodeURIComponent(query || '')}`))}" style="padding:0 2px 11px;font-size:13px;font-weight:${active ? '600' : '500'};color:${active ? '#f5f7f6' : '#78807c'};border-bottom:2px solid ${active ? '#f5f7f6' : 'transparent'};white-space:nowrap;text-decoration:none;margin-bottom:-1px;">${esc(c)}</a>`;
       }).join('')}
     </div>
 
-    <!-- Sort & Search -->
-    <form method="get" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:24px;">
-      <input type="hidden" name="category" value="${esc(category || 'All')}">
-      <select name="sort" class="rc-select" style="width:auto;min-width:175px;" onchange="this.form.submit()">
-        <option value="newest" ${sort === 'newest' ? 'selected' : ''}>Sort: Newest</option>
-        <option value="price_asc" ${sort === 'price_asc' ? 'selected' : ''}>Price: Low to High</option>
-        <option value="price_desc" ${sort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
-        <option value="stock_desc" ${sort === 'stock_desc' ? 'selected' : ''}>Most Members</option>
+    <!-- Compact Filter Toolbar -->
+    <form method="get" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:18px;">
+      <input type="hidden" name="category" value="${esc(activeCat)}">
+      <div style="position:relative;flex:1;min-width:220px;">
+        <i class="fas fa-search" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);font-size:12px;color:#5f6763;pointer-events:none;"></i>
+        <input type="search" name="q" value="${esc(query || '')}" placeholder="Search by title or seller..." style="width:100%;height:36px;padding:0 12px 0 34px;border-radius:7px;border:1px solid #222624;background:#0d0f0e;color:#f4f4f5;font-size:13px;outline:none;">
+      </div>
+      <select name="sort" onchange="this.form.submit()" style="height:36px;padding:0 12px;border-radius:7px;border:1px solid #222624;background:#0d0f0e;color:#d4dad7;font-size:13px;outline:none;cursor:pointer;">
+        <option value="newest" ${sort === 'newest' ? 'selected' : ''}>Newest</option>
+        <option value="price_asc" ${sort === 'price_asc' ? 'selected' : ''}>Price: Low → High</option>
+        <option value="price_desc" ${sort === 'price_desc' ? 'selected' : ''}>Price: High → Low</option>
+        <option value="stock_desc" ${sort === 'stock_desc' ? 'selected' : ''}>Most stock</option>
       </select>
-      <input class="rc-input" type="search" name="q" value="${esc(query || '')}" placeholder="Search listings or seller..." style="flex:1;min-width:220px;">
-      <button type="submit" class="rc-btn rc-btn-ghost">Search</button>
+      <button type="submit" style="height:36px;padding:0 14px;border-radius:7px;border:1px solid #262b29;background:#111413;color:#eceeed;font-size:13px;font-weight:500;cursor:pointer;">Filter</button>
     </form>
 
-    <!-- Listing Rows (matching screenshot 3) -->
-    <div style="display:flex;flex-direction:column;gap:12px;">
+    <!-- Sharp Table-Style Marketplace List -->
+    <div style="border:1px solid #1d211f;border-radius:10px;background:#0b0d0c;overflow:hidden;">
+      <div style="display:grid;grid-template-columns:104px minmax(0,1fr) 120px 104px 206px;gap:14px;padding:10px 18px;border-bottom:1px solid #191d1b;background:#080a09;font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:#626a66;">
+        <span>Price / 100</span>
+        <span>Listing</span>
+        <span>Category</span>
+        <span style="text-align:right;">Stock</span>
+        <span style="text-align:right;">Order</span>
+      </div>
       ${
         listings.length === 0
-          ? `<div class="rc-card" style="text-align:center;padding:56px 24px;">
-              <i class="fas fa-store-slash" style="font-size:28px;color:var(--text-muted);margin-bottom:12px;"></i>
-              <div style="font-size:16px;font-weight:600;margin-bottom:6px;">No active listings found</div>
-              <div style="font-size:13.5px;color:var(--text-muted);margin-bottom:18px;">Have 100+ authorized members? Be the first to list your community.</div>
-              <a href="${esc(appPath(cfg, '/dashboard/market'))}" class="rc-btn rc-btn-mint">Sell Members &rarr;</a>
+          ? `<div style="padding:52px 24px;text-align:center;">
+              <div style="font-size:14.5px;font-weight:600;color:#d4dad7;margin-bottom:4px;">No listings match your filter</div>
+              <div style="font-size:13px;color:#6c7470;margin-bottom:16px;">Need 100+ authorized members to publish a listing.</div>
+              <a href="${esc(appPath(cfg, '/dashboard/market'))}" style="height:34px;padding:0 14px;border-radius:7px;background:#f4f4f5;color:#09090b;font-size:13px;font-weight:600;display:inline-flex;align-items:center;">Sell Members</a>
             </div>`
           : listings
               .map(
-                (l) => `<div class="rc-card" style="padding:18px 22px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;">
-                  <div style="min-width:86px;">
-                    <div style="font-size:22px;font-weight:800;color:var(--mint);letter-spacing:-0.03em;">$${Number(l.price_per_100).toFixed(2)}</div>
-                    <div style="font-size:11.5px;color:var(--text-muted);">Per 100</div>
+                (l) => `<div style="display:grid;grid-template-columns:104px minmax(0,1fr) 120px 104px 206px;gap:14px;padding:14px 18px;align-items:center;border-bottom:1px solid #151817;transition:background 0.12s ease;" onmouseover="this.style.background='#101312'" onmouseout="this.style.background='transparent'">
+                  <div style="font-variant-numeric:tabular-nums;">
+                    <div style="font-size:16px;font-weight:700;color:#f5f7f6;">$${Number(l.price_per_100).toFixed(2)}</div>
+                    <div style="font-size:11px;color:#666e6a;">USD / 100</div>
                   </div>
-                  <div style="flex:1;min-width:220px;">
-                    <div style="font-size:15.5px;font-weight:600;color:var(--text-primary);margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <span>${esc(l.title)}</span>
-                      ${l.is_demo ? `<span class="rc-badge rc-badge-blue" style="font-size:10px;">DEMO</span>` : ''}
+                  <div style="min-width:0;">
+                    <div style="font-size:14px;font-weight:600;color:#f1f3f2;display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                      <span style="overflow:hidden;text-overflow:ellipsis;">${esc(l.title)}</span>
+                      ${l.is_demo ? `<span style="font-size:10px;font-weight:600;padding:1px 6px;border-radius:4px;background:#1f2422;color:#b2bbb7;border:1px solid #2e3532;flex-shrink:0;">DEMO</span>` : ''}
                     </div>
-                    <div style="font-size:12.5px;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                      <span>Seller: <strong style="color:var(--text-primary);">${esc(l.owner)}</strong></span>
-                      <span class="rc-badge rc-badge-neutral">${esc(l.category)}</span>
-                      <span style="color:var(--mint);"><i class="fas fa-check-circle"></i> ${Number(l.auth_count || 0)} valid</span>
-                    </div>
+                    <div style="font-size:12px;color:#737c78;margin-top:2px;">by <span style="color:#a9b2ae;">${esc(l.owner)}</span></div>
                   </div>
-                  <form method="get" action="${esc(appPath(cfg, `/market/checkout/${l.id}`))}" style="display:flex;align-items:center;gap:8px;">
-                    <div style="display:inline-flex;align-items:center;border:1px solid var(--border-subtle);border-radius:9px;overflow:hidden;background:#050706;">
-                      <button type="button" onclick="var i=this.nextElementSibling;i.value=Math.max(100,Number(i.value||100)-100);" style="width:32px;height:36px;border:none;background:transparent;color:var(--text-primary);cursor:pointer;">&minus;</button>
-                      <input type="number" name="qty" value="100" min="100" max="${Math.max(100, Number(l.auth_count || 100))}" step="100" style="width:58px;height:36px;border:none;background:transparent;color:var(--text-primary);text-align:center;font-weight:600;outline:none;">
-                      <button type="button" onclick="var i=this.previousElementSibling;i.value=Math.min(${Math.max(100, Number(l.auth_count || 100))},Number(i.value||100)+100);" style="width:32px;height:36px;border:none;background:transparent;color:var(--text-primary);cursor:pointer;">+</button>
+                  <div>
+                    <span style="font-size:12px;color:#a0a8a4;padding:3px 8px;border-radius:5px;background:#131715;border:1px solid #1f2422;">${esc(l.category)}</span>
+                  </div>
+                  <div style="text-align:right;font-variant-numeric:tabular-nums;">
+                    <div style="font-size:13.5px;font-weight:600;color:#86efac;">${Number(l.auth_count || 0)}</div>
+                    <div style="font-size:11px;color:#666e6a;">verified</div>
+                  </div>
+                  <form method="get" action="${esc(appPath(cfg, `/market/checkout/${l.id}`))}" style="display:flex;align-items:center;justify-content:flex-end;gap:7px;">
+                    <div style="display:inline-flex;align-items:center;border:1px solid #252a28;border-radius:6px;background:#070908;height:32px;">
+                      <button type="button" onclick="var i=this.nextElementSibling;i.value=Math.max(100,Number(i.value||100)-100);" style="width:26px;height:30px;border:none;background:transparent;color:#9aa29e;cursor:pointer;font-size:13px;">&minus;</button>
+                      <input type="number" name="qty" value="100" min="100" max="${Math.max(100, Number(l.auth_count || 100))}" step="100" style="width:46px;height:30px;border:none;background:transparent;color:#f5f7f6;text-align:center;font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;outline:none;">
+                      <button type="button" onclick="var i=this.previousElementSibling;i.value=Math.min(${Math.max(100, Number(l.auth_count || 100))},Number(i.value||100)+100);" style="width:26px;height:30px;border:none;background:transparent;color:#9aa29e;cursor:pointer;font-size:13px;">+</button>
                     </div>
-                    <button type="submit" class="rc-btn rc-btn-mint">Buy Now</button>
+                    <button type="submit" style="height:32px;padding:0 14px;border-radius:6px;border:none;background:#f4f4f5;color:#09090b;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;">Buy</button>
                   </form>
                 </div>`
               )
               .join('')
       }
     </div>
+    <style>
+      @media (max-width: 820px) {
+        main > div:nth-of-type(3) > div:first-child { display: none !important; }
+        main > div:nth-of-type(3) > div:not(:first-child) { grid-template-columns: 1fr auto !important; row-gap: 10px !important; }
+      }
+    </style>
   </main>
 </body>
 </html>`;
