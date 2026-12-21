@@ -5360,3 +5360,176 @@ code, .rc-mono {
   border: 1px solid #a7f3d0;
   color: #065f46;
 }
+
+
+/* =====================================================================
+   LIGHT MODE INTERACTION LOCK — Zero Black-on-Black Tap / Active / Focus
+   ===================================================================== */
+[data-theme="light"] * {
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0.04);
+}
+
+/* Primary buttons stay crisp black bg + WHITE text in ALL states */
+[data-theme="light"] .rc-btn-primary,
+[data-theme="light"] .rc-btn-primary:hover,
+[data-theme="light"] .rc-btn-primary:active,
+[data-theme="light"] .rc-btn-primary:focus,
+[data-theme="light"] .rc-btn-primary:focus-visible,
+[data-theme="light"] .rc-btn-mint,
+[data-theme="light"] .rc-btn-mint:hover,
+[data-theme="light"] .rc-btn-mint:active,
+[data-theme="light"] .rc-btn-mint:focus,
+[data-theme="light"] .rc-btn-mint:focus-visible {
+  background: #09090b !important;
+  color: #ffffff !important;
+  border-color: #09090b !important;
+}
+[data-theme="light"] .rc-btn-primary:hover,
+[data-theme="light"] .rc-btn-mint:hover {
+  background: #27272a !important;
+  border-color: #27272a !important;
+}
+[data-theme="light"] .rc-btn-primary *,
+[data-theme="light"] .rc-btn-mint * {
+  color: #ffffff !important;
+}
+
+/* Ghost / Neutral buttons stay white/zinc bg + DARK text in ALL states */
+[data-theme="light"] .rc-btn-ghost,
+[data-theme="light"] .rc-btn-ghost:focus,
+[data-theme="light"] .rc-btn-ghost:focus-visible {
+  background: #ffffff !important;
+  color: #09090b !important;
+  border-color: #e4e4e7 !important;
+}
+[data-theme="light"] .rc-btn-ghost:hover,
+[data-theme="light"] .rc-btn-ghost:active {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+  border-color: #d4d4d8 !important;
+}
+
+/* Sidebar nav links & subitems — NEVER turn dark on hover/active/focus */
+[data-theme="light"] .rc-nav-link,
+[data-theme="light"] .rc-nav-link:focus,
+[data-theme="light"] .rc-nav-link:focus-visible,
+[data-theme="light"] .rc-nav-subitem,
+[data-theme="light"] .rc-nav-subitem:focus,
+[data-theme="light"] .rc-nav-subitem:focus-visible {
+  background: transparent !important;
+  color: #52525b !important;
+}
+[data-theme="light"] .rc-nav-link:hover,
+[data-theme="light"] .rc-nav-link:active,
+[data-theme="light"] .rc-nav-subitem:hover,
+[data-theme="light"] .rc-nav-subitem:active {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+}
+[data-theme="light"] .rc-nav-link.active,
+[data-theme="light"] .rc-nav-link.active:hover,
+[data-theme="light"] .rc-nav-link.active:active,
+[data-theme="light"] .rc-nav-link.active:focus,
+[data-theme="light"] .rc-nav-subitem.active,
+[data-theme="light"] .rc-nav-subitem.active:hover,
+[data-theme="light"] .rc-nav-subitem.active:active {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+  border-color: #e4e4e7 !important;
+}
+[data-theme="light"] .rc-nav-link.active .rc-nav-ico,
+[data-theme="light"] .rc-nav-link.active .rc-nav-ico:hover {
+  color: #059669 !important;
+}
+
+/* Sidebar bottom cards & quick buttons */
+[data-theme="light"] .rc-sidebar-quick-btn,
+[data-theme="light"] .rc-sidebar-quick-btn:focus,
+[data-theme="light"] .rc-sidebar-user-card {
+  background: #fafafa !important;
+  color: #09090b !important;
+  border-color: #e4e4e7 !important;
+}
+[data-theme="light"] .rc-sidebar-quick-btn:hover,
+[data-theme="light"] .rc-sidebar-quick-btn:active {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+  border-color: #d4d4d8 !important;
+}
+
+/* Tabs, Range Pills, Icon Buttons, Dropdown Items, Cards, Rows */
+[data-theme="light"] .rc-tab-btn,
+[data-theme="light"] .rc-tab-btn:focus {
+  background: transparent !important;
+  color: #52525b !important;
+}
+[data-theme="light"] .rc-tab-btn:hover,
+[data-theme="light"] .rc-tab-btn:active {
+  background: #e4e4e7 !important;
+  color: #09090b !important;
+}
+[data-theme="light"] .rc-tab-btn.active,
+[data-theme="light"] .rc-tab-btn.active:hover,
+[data-theme="light"] .rc-tab-btn.active:active {
+  background: #ffffff !important;
+  color: #09090b !important;
+  border-color: #e4e4e7 !important;
+}
+
+[data-theme="light"] .rc-ob-range a:hover,
+[data-theme="light"] .rc-ob-range a:active,
+[data-theme="light"] .rc-ob-range a:focus {
+  background: #e4e4e7 !important;
+  color: #09090b !important;
+}
+[data-theme="light"] .rc-ob-range a.active,
+[data-theme="light"] .rc-ob-range a.active:hover,
+[data-theme="light"] .rc-ob-range a.active:active {
+  background: #ffffff !important;
+  color: #09090b !important;
+}
+
+[data-theme="light"] .rc-icon-btn:hover,
+[data-theme="light"] .rc-icon-btn:active,
+[data-theme="light"] .rc-icon-btn:focus,
+[data-theme="light"] .rc-dropdown-item:hover,
+[data-theme="light"] .rc-dropdown-item:active,
+[data-theme="light"] .rc-dropdown-item:focus {
+  background: #f4f4f5 !important;
+  color: #09090b !important;
+}
+
+[data-theme="light"] .rc-card:hover,
+[data-theme="light"] .rc-ob-panel:hover,
+[data-theme="light"] .rc-ob-stat-card:hover,
+[data-theme="light"] .rc-ob-stat-card:active,
+[data-theme="light"] .rc-ob-stat-card:focus,
+[data-theme="light"] .rc-metric-card:hover,
+[data-theme="light"] .rc-metric-card:active,
+[data-theme="light"] .rc-metric-card:focus {
+  background: #ffffff !important;
+  color: #09090b !important;
+  border-color: #d4d4d8 !important;
+}
+
+[data-theme="light"] .rc-table tbody tr:hover,
+[data-theme="light"] .rc-table tbody tr:active {
+  background: #fafafa !important;
+}
+
+[data-theme="light"] .rc-ob-copy-btn:hover,
+[data-theme="light"] .rc-ob-copy-btn:active {
+  background: #e4e4e7 !important;
+  color: #09090b !important;
+}
+
+[data-theme="light"] a:not(.rc-btn):not(.rc-nav-link):not(.rc-nav-subitem):not(.rc-dropdown-item):not(.rc-sidebar-quick-btn):hover {
+  color: #047857;
+}
+
+/* Visible accessible focus ring in light mode */
+[data-theme="light"] button:focus-visible,
+[data-theme="light"] a:focus-visible {
+  outline: 2px solid #09090b;
+  outline-offset: 2px;
+}
