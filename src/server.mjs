@@ -108,6 +108,7 @@ import {
   createChannelWebhook,
   addUserToGuild,
   pullServerMembers,
+  checkServerDeauthLive,
   lookupIpCountry,
 } from './discord-api.mjs';
 import { syncBotsGateway } from './bot.mjs';
@@ -727,6 +728,18 @@ export async function handleWebRequest(req, res) {
       }
       await db.run('UPDATE pull_jobs SET aborted = 1, updated_at = ? WHERE id = ?', Date.now(), jobId);
       return sendJson(res, { ok: true });
+    }
+
+    if (pathname === '/api/ui/check-deauth' && req.method === 'POST') {
+      if (!currentUser) return sendJson(res, { ok: false, error: 'Unauthorized' }, 401);
+      const body = await readJsonBody(req);
+      const serverId = Number(body.server_id || 0);
+      const access = await getAccessibleServersForUser(db, currentUser.username);
+      const srv = access.allServers.find((s) => Number(s.id) === serverId && !s.deleted_at);
+      if (!srv) return sendJson(res, { ok: false, error: 'Server not found' }, 404);
+      const result = await checkServerDeauthLive(cfg, db, srv, 200);
+      res.setHeader('Cache-Control', 'no-store');
+      return sendJson(res, result, result.ok ? 200 : 400);
     }
 
     if (pathname === '/api/ui/guild-roles' && req.method === 'GET') {

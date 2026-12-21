@@ -705,6 +705,87 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   }
 }
 
+export async function checkServerDeauthLive(cfg, db, serverRow, maxCheck = 200) {
+  if (!serverRow?.guildid) {
+    return { ok: false, error: 'Server Guild ID is missing.' };
+  }
+  const botCfg = await resolveServerBotConfig(db, cfg, serverRow);
+  if (!botCfg?.clientId || !botCfg?.clientSecret) {
+    return { ok: false, error: 'Missing Discord Client ID or Client Secret.' };
+  }
+
+  const members = await db.all(
+    "SELECT id, userid, discord_username, access_token, refresh_token FROM members WHERE server = ? AND authorized = 1 ORDER BY id ASC LIMIT ?",
+    String(serverRow.guildid),
+    Math.max(1, Math.min(200, Number(maxCheck || 200)))
+  );
+
+  if (members.length === 0) {
+    return { ok: true, checked: 0, valid: 0, newlyDeauth: 0, revokedUsers: [] };
+  }
+
+  let valid = 0;
+  let newlyDeauth = 0;
+  const revokedUsers = [];
+
+  // Controlled parallel batches of 5 to keep it fast & rate-limit friendly
+  for (let i = 0; i < members.length; i += 5) {
+    const batch = members.slice(i, i + 5);
+    await Promise.all(
+      batch.map(async (m) => {
+        if (!m.access_token && !m.refresh_token) {
+          await db.run('UPDATE members SET authorized = 0 WHERE id = ?', m.id);
+          newlyDeauth++;
+          revokedUsers.push(m.discord_username || m.userid);
+          return;
+        }
+        try {
+          let isValid = false;
+          if (m.access_token) {
+            const meRes = await fetch(`${DISCORD_API}/users/@me`, {
+              headers: { Authorization: `Bearer ${m.access_token}` },
+              signal: AbortSignal.timeout(7000),
+            });
+            if (meRes.ok) {
+              isValid = true;
+            } else if (meRes.status === 401 && m.refresh_token) {
+              const ref = await refreshUserToken(cfg, db, botCfg, m);
+              if (ref.ok) {
+                isValid = true;
+              } else if (ref.status === 400 || ref.status === 401) {
+                await db.run('UPDATE members SET authorized = 0 WHERE id = ?', m.id);
+                newlyDeauth++;
+                revokedUsers.push(m.discord_username || m.userid);
+                return;
+              }
+            }
+          } else if (m.refresh_token) {
+            const ref = await refreshUserToken(cfg, db, botCfg, m);
+            if (ref.ok) isValid = true;
+            else if (ref.status === 400 || ref.status === 401) {
+              await db.run('UPDATE members SET authorized = 0 WHERE id = ?', m.id);
+              newlyDeauth++;
+              revokedUsers.push(m.discord_username || m.userid);
+              return;
+            }
+          }
+          if (isValid) valid++;
+        } catch {
+          // Transient network error: do not falsely mark deauthorized
+        }
+      })
+    );
+  }
+
+  return {
+    ok: true,
+    checked: members.length,
+    valid,
+    newlyDeauth,
+    revokedUsers: revokedUsers.slice(0, 20),
+  };
+}
+
 export async function lookupIpCountry(ip) {
   if (!ip || ip === '127.0.0.1' || ip === '::1' || ip === '0.0.0.0' || ip.startsWith('192.168.') || ip.startsWith('10.')) {
     return 'Local';

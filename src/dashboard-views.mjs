@@ -365,7 +365,36 @@ export function renderMembersView(cfg, sess, { servers, selectedServer, otherSer
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       ${effPerms.can_manage_settings ? `<a href="${esc(appPath(cfg, `/dashboard/servers/${selectedServer.id}/settings`))}" class="rc-btn rc-btn-ghost"><i class="fas fa-cog"></i> Server Settings</a>` : ''}
+      ${effPerms.can_manage_settings ? `<button type="button" id="rcCheckDeauthBtn" class="rc-btn rc-btn-ghost" onclick="rcRunLiveDeauthCheck(${selectedServer.id})"><i class="fas fa-heartbeat" style="color:var(--mint);"></i> Check Deauth Live</button>` : ''}
       ${effPerms.can_manage_settings ? `<form method="post" style="display:inline;" onsubmit="return confirm('Delete all deauthorized members from this server?');">${csrfField(sess)}<button type="submit" name="delete_unauthorized" value="1" class="rc-btn rc-btn-danger-outline"><i class="fas fa-trash-alt"></i> Delete Unauthorized</button></form>` : ''}
+      <script>
+        async function rcRunLiveDeauthCheck(serverId) {
+          var btn = document.getElementById('rcCheckDeauthBtn');
+          if (!btn || btn.disabled) return;
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
+          try {
+            var res = await fetch('/api/ui/check-deauth', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ server_id: serverId })
+            });
+            var d = await res.json();
+            if (d.ok) {
+              RevCord.toast('success', 'Checked ' + d.checked + ': ' + d.valid + ' valid, ' + d.newlyDeauth + ' newly deauthorized');
+              setTimeout(function () { window.location.reload(); }, 900);
+            } else {
+              RevCord.toast('error', d.error || 'Live check failed');
+              btn.disabled = false;
+              btn.innerHTML = '<i class="fas fa-heartbeat" style="color:var(--mint);"></i> Check Deauth Live';
+            }
+          } catch (e) {
+            RevCord.toast('error', 'Network error');
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-heartbeat" style="color:var(--mint);"></i> Check Deauth Live';
+          }
+        }
+      </script>
       ${effPerms.can_manage_settings ? `<button type="button" class="rc-btn rc-btn-ghost" data-modal-open="rcTransferModal"><i class="fas fa-upload"></i> Transfer members</button>` : ''}
       <button type="button" class="rc-btn rc-btn-ghost" onclick="RevCord.exportTableCsv('rcMembersTable','${esc(selectedServer.name)}-members.csv')"><i class="fas fa-download"></i> CSV</button>
     </div>
