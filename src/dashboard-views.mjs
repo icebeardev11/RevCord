@@ -682,7 +682,7 @@ export function renderBotsView(cfg, sess, { bots, envBot }) {
   </div>
 
   ${
-    envBot.configured
+    envBot?.configured
       ? `<div class="rc-server-card">
           <div class="rc-server-card-left">
             <img class="rc-server-icon" src="${esc(envBot.avatarUrl || appPath(cfg, '/assets/revcord-logo.svg'))}" alt="">
