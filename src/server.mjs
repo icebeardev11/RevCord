@@ -110,7 +110,8 @@ import {
 import { syncBotsGateway } from './bot.mjs';
 
 const WEB_ASSETS_ROOT = path.join(getRootDir(), 'website source');
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days persistent session
+const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 function runBackground(promise) {
   const safe = Promise.resolve(promise).catch(() => {});
@@ -200,9 +201,10 @@ function timingSafeStringMatch(a, b) {
 function buildSessionCookie(value, cfg, clear = false) {
   const secure = String(cfg?.appUrl || '').startsWith('https://') ? '; Secure' : '';
   if (clear) {
-    return `rc_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`;
+    return `rc_sid=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax${secure}`;
   }
-  return `rc_sid=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax${secure}`;
+  const expires = new Date(Date.now() + SESSION_TTL_MS).toUTCString();
+  return `rc_sid=${encodeURIComponent(value)}; Path=/; Max-Age=${SESSION_MAX_AGE_SEC}; Expires=${expires}; HttpOnly; SameSite=Lax${secure}`;
 }
 
 async function saveSession(sid, data) {
@@ -228,6 +230,12 @@ async function loadOrCreateSession(req, res, cfg) {
         try {
           data = JSON.parse(row.data);
           sid = candSid;
+          // Sliding session renewal when less than 15 days remain
+          if (Number(row.expires_at) - Date.now() < 15 * 24 * 60 * 60 * 1000) {
+            await db.run('UPDATE sessions SET expires_at = ? WHERE sid = ?', Date.now() + SESSION_TTL_MS, sid);
+            const signed = `${sid}.${signSid(sid, cfg.sessionSecret)}`;
+            res.setHeader('Set-Cookie', buildSessionCookie(signed, cfg));
+          }
         } catch {
           data = null;
         }
