@@ -78,6 +78,7 @@ import {
 } from './teams.mjs';
 import {
   renderDashboardView,
+  renderPullJobPageView,
   renderMembersView,
   renderServersView,
   renderBotsView,
@@ -2037,6 +2038,32 @@ export async function handleWebRequest(req, res) {
       const ownedUserServers = accessCtx.ownedServers;
       const allUserServers = accessCtx.allServers;
       const activeUserServers = allUserServers.filter((s) => !s.deleted_at);
+
+      // Dedicated Live Pull Console Page (/dashboard/pull/:jobId)
+      const pullPageMatch = pathname.match(/^\/dashboard\/pull\/([A-Za-z0-9_-]+)\/?$/);
+      if (pullPageMatch) {
+        const jobId = pullPageMatch[1];
+        const job = await db.get('SELECT * FROM pull_jobs WHERE id = ?', jobId);
+        if (!job || (job.owner !== currentUser.username && !isAdminUser(currentUser))) {
+          return sendHtml(res, renderMessagePage(cfg, 'Pull Job Not Found', 'No matching live pull job was found for your account.', true, '/dashboard/members'), 404);
+        }
+        const srv = job.server_id ? await db.get('SELECT name FROM servers WHERE id = ?', job.server_id) : null;
+        const flashes = takeFlashes(sess);
+        await saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            currentUser,
+            allUserServers,
+            null,
+            flashes,
+            'Live Pull Console',
+            'members',
+            renderPullJobPageView(cfg, job, srv?.name || '')
+          )
+        );
+      }
 
       // Seller Sales & Payout Ledger (/dashboard/market/ledger) — strictly read-only, owner-scoped
       if (pathname === '/dashboard/market/ledger' || pathname === '/dashboard/market/ledger/') {

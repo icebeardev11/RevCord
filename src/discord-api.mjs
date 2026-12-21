@@ -549,8 +549,15 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   }
 
   let members = targetUserId
-    ? await db.all('SELECT * FROM members WHERE server = ? AND userid = ?', String(serverRow.guildid), String(targetUserId))
-    : await db.all('SELECT * FROM members WHERE server = ? AND authorized = 1 ORDER BY id ASC', String(serverRow.guildid));
+    ? await db.all(
+        "SELECT * FROM members WHERE server = ? AND userid = ? AND authorized = 1 AND access_token IS NOT NULL AND access_token != '' AND refresh_token IS NOT NULL AND refresh_token != ''",
+        String(serverRow.guildid),
+        String(targetUserId)
+      )
+    : await db.all(
+        "SELECT * FROM members WHERE server = ? AND authorized = 1 AND access_token IS NOT NULL AND access_token != '' AND refresh_token IS NOT NULL AND refresh_token != '' ORDER BY id ASC",
+        String(serverRow.guildid)
+      );
 
   if (limit && members.length > limit) {
     members = members.slice(0, limit);

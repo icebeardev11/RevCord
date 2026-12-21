@@ -1220,3 +1220,144 @@ export function renderDevelopersView(cfg, sess, { apiKeys, newRawKey }) {
     </form>
   </div></div>`;
 }
+
+
+export function renderPullJobPageView(cfg, job, serverName = '') {
+  const pct = job.total > 0 ? Math.min(100, Math.round((job.processed / job.total) * 100)) : (job.done ? 100 : 0);
+  let initialLogs = [];
+  try {
+    initialLogs = JSON.parse(job.log_json || '[]');
+  } catch {
+    initialLogs = [];
+  }
+
+  return `
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
+    <div>
+      <a href="${esc(appPath(cfg, job.server_id ? `/dashboard/members/${job.server_id}` : '/dashboard/members'))}" class="rc-btn rc-btn-ghost rc-btn-sm">&larr; Back to Members</a>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span id="pjStatusPill" class="rc-badge ${job.done ? (job.ok ? 'rc-badge-blue' : 'rc-badge-danger') : 'rc-badge-neutral'}">
+        ${job.done ? (job.aborted ? 'Stopped' : job.ok ? 'Completed' : 'Finished with errors') : 'Pulling Live...'}
+      </span>
+      <button type="button" id="pjStopBtn" class="rc-btn rc-btn-danger-outline rc-btn-sm" style="${job.done ? 'display:none;' : ''}" onclick="pjStopPull()">
+        <i class="fas fa-stop"></i> Stop Pull
+      </button>
+    </div>
+  </div>
+
+  <!-- 4 Live Stat Cards (authorized members only — deauth excluded) -->
+  <div class="rc-ob-stats" style="margin-bottom:16px;">
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Added</span><span class="rc-ob-stat-chip"><i class="fas fa-user-check"></i></span></div>
+      <div id="pjAdded" class="rc-ob-stat-val" style="color:var(--mint);margin-top:10px;">${Number(job.restored || 0)}</div>
+    </div>
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Already In (Skip)</span><span class="rc-ob-stat-chip"><i class="fas fa-forward"></i></span></div>
+      <div id="pjSkip" class="rc-ob-stat-val" style="color:#fcd34d;margin-top:10px;">${Number(job.skipped || 0)}</div>
+    </div>
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Max 100 Servers</span><span class="rc-ob-stat-chip"><i class="fas fa-layer-group"></i></span></div>
+      <div id="pjMax" class="rc-ob-stat-val" style="color:#fb923c;margin-top:10px;">${Number(job.max_guilds || 0)}</div>
+    </div>
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Failed</span><span class="rc-ob-stat-chip"><i class="fas fa-exclamation-triangle"></i></span></div>
+      <div id="pjFail" class="rc-ob-stat-val" style="color:#f87171;margin-top:10px;">${Number(job.failed || 0)}</div>
+    </div>
+  </div>
+
+  <!-- Progress Bar -->
+  <div class="rc-card" style="margin-bottom:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:13.5px;">
+      <span><strong>${esc(serverName || `Server #${job.server_id}`)}</strong> &middot; <span class="rc-mono" style="color:var(--text-muted);font-size:12px;">Job ${esc(job.id)}</span></span>
+      <strong id="pjPctText" style="color:var(--mint);">${Number(job.processed || 0)} / ${Number(job.total || 0)} (${pct}%)</strong>
+    </div>
+    <div class="rc-progress-track" style="height:10px;border-radius:999px;">
+      <div id="pjBar" class="rc-progress-bar ${job.done ? '' : 'rc-shimmer-bar'}" style="width:${pct}%;border-radius:999px;"></div>
+    </div>
+  </div>
+
+  <!-- Full-Page Live Terminal Console -->
+  <div class="rc-card" style="padding:0;overflow:hidden;">
+    <div style="padding:13px 18px;border-bottom:1px solid var(--border-subtle);background:#060807;display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;">
+        <span style="width:8px;height:8px;border-radius:999px;background:var(--mint);display:inline-block;"></span>
+        <span>Live Pull Console</span>
+      </div>
+      <span style="font-size:11.5px;color:var(--text-muted);">Authorized members only (deauthorized skipped automatically)</span>
+    </div>
+    <div id="pjConsole" style="height:420px;overflow-y:auto;padding:16px 18px;background:#020403;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.65;color:#a7b2ac;">
+      ${
+        initialLogs.length === 0
+          ? `<div style="color:#5c6861;">&gt; Connected to live pull stream. Waiting for member events...</div>`
+          : initialLogs
+              .map((l) => {
+                const col = l.t === 'added' ? '#86efac' : l.t === 'skip' ? '#fcd34d' : l.t === 'max' ? '#fb923c' : '#f87171';
+                const tag = l.t === 'added' ? 'ADDED' : l.t === 'skip' ? 'SKIP' : l.t === 'max' ? 'MAX 100' : l.t === 'deauth' ? 'DEAUTH' : 'FAIL';
+                return `<div><span style="color:${col};font-weight:700;">[${tag}]</span> <span style="color:#f1f5f2;">${esc(l.u)}</span> <span style="color:#5c6861;">(${esc(l.id)})</span> &mdash; ${esc(l.msg)}</div>`;
+              })
+              .join('')
+      }
+    </div>
+  </div>
+
+  <script>
+    (function(){
+      var jobId = ${JSON.stringify(job.id)};
+      var isDone = ${job.done ? 'true' : 'false'};
+      var timer = null;
+      function escHtml(s){ return String(s||'').replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+      function renderLogs(logs){
+        var con = document.getElementById('pjConsole');
+        if (!con || !Array.isArray(logs) || !logs.length) return;
+        con.innerHTML = logs.map(function(l){
+          var col = l.t==='added'?'#86efac':l.t==='skip'?'#fcd34d':l.t==='max'?'#fb923c':'#f87171';
+          var tag = l.t==='added'?'ADDED':l.t==='skip'?'SKIP':l.t==='max'?'MAX 100':l.t==='deauth'?'DEAUTH':'FAIL';
+          return '<div><span style="color:'+col+';font-weight:700;">['+tag+']</span> <span style="color:#f1f5f2;">'+escHtml(l.u)+'</span> <span style="color:#5c6861;">('+escHtml(l.id)+')</span> &mdash; '+escHtml(l.msg)+'</div>';
+        }).join('');
+        con.scrollTop = con.scrollHeight;
+      }
+      async function poll(){
+        try {
+          var res = await fetch('/api/ui/pull-status?job_id='+encodeURIComponent(jobId)+'&_t='+Date.now(), { cache:'no-store' });
+          var d = await res.json();
+          if (!d || (!d.job_id && d.error)) return;
+          document.getElementById('pjAdded').textContent = d.restored || 0;
+          document.getElementById('pjSkip').textContent = d.skipped || 0;
+          document.getElementById('pjMax').textContent = d.max_guilds || 0;
+          document.getElementById('pjFail').textContent = d.failed || 0;
+          var pct = d.total > 0 ? Math.min(100, Math.round((d.processed / d.total) * 100)) : (d.done ? 100 : 0);
+          document.getElementById('pjPctText').textContent = (d.processed || 0) + ' / ' + (d.total || 0) + ' (' + pct + '%)';
+          var bar = document.getElementById('pjBar');
+          if (bar) {
+            bar.style.width = pct + '%';
+            if (d.done) bar.classList.remove('rc-shimmer-bar');
+          }
+          renderLogs(d.logs || []);
+          if (d.done) {
+            if (timer) { clearInterval(timer); timer = null; }
+            var stopBtn = document.getElementById('pjStopBtn');
+            if (stopBtn) stopBtn.style.display = 'none';
+            var pill = document.getElementById('pjStatusPill');
+            if (pill) {
+              pill.textContent = d.aborted ? 'Stopped' : d.ok ? 'Completed' : 'Finished with errors';
+              pill.className = 'rc-badge ' + (d.ok ? 'rc-badge-blue' : 'rc-badge-danger');
+            }
+          }
+        } catch (e) {}
+      }
+      window.pjStopPull = async function(){
+        await fetch('/api/ui/pull-cancel', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ job_id: jobId })
+        });
+        RevCord.toast('success', 'Stop signal sent');
+      };
+      if (!isDone) {
+        poll();
+        timer = setInterval(poll, 900);
+      }
+    })();
+  </script>`;
+}

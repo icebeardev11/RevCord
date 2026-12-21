@@ -355,6 +355,9 @@ window.RevCord = (function () {
       }
 
       const jobId = data.job_id;
+      // Redirect straight to dedicated full-page live pull console
+      window.location.href = '/dashboard/pull/' + encodeURIComponent(jobId);
+      return;
       const escHtml = function (s) {
         return String(s || '').replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
       };
