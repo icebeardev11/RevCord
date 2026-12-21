@@ -380,55 +380,118 @@ export function renderServerSettingsView(
           : ''
       }
 
-      <form method="post">
+      <form method="post" style="display:flex;flex-direction:column;gap:14px;">
         ${csrfField(sess)}
         <input type="hidden" name="active_tab" value="messages">
 
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Discord Verification Panel Embed</div>
-          <div class="rc-subcard-sub">Send a branded Verify Embed with a direct Verify Link button into any channel.</div>
-          <div class="rc-form-grid">
-            <div class="rc-form-group">
-              <label class="rc-label">Embed Title</label>
-              <input class="rc-input" name="verify_panel_title" value="${esc(server.verify_panel_title || `Verify in ${server.display_name || server.name}`)}" required>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;align-items:start;">
+          <!-- Left: CV2 Panel Builder Form -->
+          <div class="rc-subcard" style="margin:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+              <div>
+                <div class="rc-subcard-title" style="margin:0;">Components V2 Verify Panel</div>
+                <div class="rc-subcard-sub" style="margin:2px 0 0;">Sent via Discord Webhook using your bot&rsquo;s profile.</div>
+              </div>
+              <span class="rc-badge rc-badge-blue">CV2</span>
             </div>
-            <div class="rc-form-group">
-              <label class="rc-label">Embed Accent Color &amp; Emoji</label>
-              <div style="display:flex;gap:10px;">
-                <input class="rc-input" type="color" name="verify_panel_color" value="${esc(server.verify_panel_color || '#86efac')}" style="width:74px;padding:4px;">
-                <input class="rc-input" name="custom_emoji" value="${esc(server.custom_emoji || '🛡️')}" placeholder="🛡️">
+
+            <div class="rc-form-grid">
+              <div class="rc-form-group" style="margin-bottom:12px;">
+                <label class="rc-label">Panel Title</label>
+                <input id="cv2TitleInp" class="rc-input" name="verify_panel_title" value="${esc(server.verify_panel_title || `Verify in ${server.display_name || server.name}`)}" required oninput="rcUpdateCv2Preview()">
+              </div>
+              <div class="rc-form-group" style="margin-bottom:12px;">
+                <label class="rc-label">Accent Color &amp; Emoji</label>
+                <div style="display:flex;gap:8px;">
+                  <input id="cv2ColorInp" class="rc-input" type="color" name="verify_panel_color" value="${esc(server.verify_panel_color || '#86efac')}" style="width:62px;padding:4px;" oninput="rcUpdateCv2Preview()">
+                  <input id="cv2EmojiInp" class="rc-input" name="custom_emoji" value="${esc(server.custom_emoji || '🛡️')}" placeholder="🛡️" oninput="rcUpdateCv2Preview()">
+                </div>
+              </div>
+            </div>
+
+            <div class="rc-form-group" style="margin-bottom:12px;">
+              <label class="rc-label">Description</label>
+              <textarea id="cv2DescInp" class="rc-textarea" name="verify_panel_desc" rows="3" oninput="rcUpdateCv2Preview()">${esc(server.verify_panel_desc || 'Click the Verify button below to authenticate your Discord account and receive your server role.')}</textarea>
+            </div>
+
+            <div class="rc-form-group" style="margin-bottom:0;">
+              <label class="rc-label">Target Discord Channel</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select name="panel_channel_id" class="rc-select" style="flex:1;min-width:180px;" ${channels && channels.length ? '' : 'disabled'}>
+                  ${
+                    channels && channels.length
+                      ? channels.map((c) => `<option value="${esc(c.id)}">#${esc(c.name)}</option>`).join('')
+                      : '<option value="">Invite bot to load channels</option>'
+                  }
+                </select>
+                <button type="submit" name="send_verify_panel" value="1" class="rc-btn rc-btn-mint" ${channels && channels.length ? '' : 'disabled'}>
+                  <i class="fas fa-paper-plane"></i> Send CV2 Panel
+                </button>
               </div>
             </div>
           </div>
-          <div class="rc-form-group">
-            <label class="rc-label">Embed Description</label>
-            <textarea class="rc-textarea" name="verify_panel_desc" rows="3">${esc(server.verify_panel_desc || 'Click the Verify button below to authenticate your Discord account and receive your server role.')}</textarea>
-          </div>
-          <div class="rc-form-grid">
-            <div class="rc-form-group">
-              <label class="rc-label">Target Discord Channel</label>
-              <select name="panel_channel_id" class="rc-select" ${channels && channels.length ? '' : 'disabled'}>
-                ${
-                  channels && channels.length
-                    ? channels.map((c) => `<option value="${esc(c.id)}">#${esc(c.name)} (${esc(c.id)})</option>`).join('')
-                    : '<option value="">Invite bot to load server channels</option>'
-                }
-              </select>
-            </div>
-            <div class="rc-form-group" style="display:flex;align-items:flex-end;">
-              <button type="submit" name="send_verify_panel" value="1" class="rc-btn rc-btn-primary" style="width:100%;" ${channels && channels.length ? '' : 'disabled'}><i class="fas fa-paper-plane"></i> Send Message to Channel</button>
+
+          <!-- Right: Live Discord CV2 Preview -->
+          <div class="rc-subcard" style="margin:0;background:#111214;border-color:#26282e;">
+            <div style="font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#80848e;margin-bottom:12px;">Live Discord CV2 Preview</div>
+            <div style="display:flex;gap:11px;align-items:flex-start;">
+              <img src="${esc(assignedBot?.bot_avatar || appPath(cfg, '/assets/revcord-logo.svg'))}" alt="" style="width:36px;height:36px;border-radius:999px;object-fit:cover;flex-shrink:0;background:#1e1f22;">
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+                  <strong style="font-size:14px;color:#f2f3f5;">${esc(assignedBot?.name || cfg.appName)}</strong>
+                  <span style="font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px;background:#5865f2;color:#fff;">APP</span>
+                  <span style="font-size:11px;color:#72767d;">Today</span>
+                </div>
+                <div id="cv2PreviewCard" style="border-radius:8px;background:#2b2d31;border-left:4px solid ${esc(server.verify_panel_color || '#86efac')};padding:14px;">
+                  <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;">
+                    <div style="min-width:0;">
+                      <div id="cv2PrevTitle" style="font-size:15.5px;font-weight:700;color:#f2f3f5;margin-bottom:5px;">${esc((server.custom_emoji && !server.custom_emoji.startsWith('<') ? server.custom_emoji + ' ' : '') + (server.verify_panel_title || `Verify in ${server.display_name || server.name}`))}</div>
+                      <div id="cv2PrevDesc" style="font-size:13px;color:#dbdee1;line-height:1.45;white-space:pre-wrap;">${esc(server.verify_panel_desc || 'Click the Verify button below to authenticate your Discord account and receive your server role.')}</div>
+                    </div>
+                    <img src="${esc(server.pic && server.pic.startsWith('/') ? appPath(cfg, server.pic) : (server.pic || assignedBot?.bot_avatar || appPath(cfg, '/assets/revcord-logo.svg')))}" alt="" style="width:46px;height:46px;border-radius:8px;object-fit:cover;flex-shrink:0;">
+                  </div>
+                  <div style="height:1px;background:rgba(255,255,255,0.08);margin:12px 0;"></div>
+                  <div style="display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:5px;background:#4e5058;color:#f2f3f5;font-size:12.5px;font-weight:600;">
+                    <span>${esc(server.button_text || 'Verify with Discord')}</span>
+                    <i class="fas fa-external-link-alt" style="font-size:10px;opacity:0.8;"></i>
+                  </div>
+                  <div style="font-size:11px;color:#949ba4;margin-top:10px;">Secured by ${esc(cfg.appName)} &bull; Encrypted OAuth2 Verification</div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="rc-subcard">
-          <div class="rc-subcard-title">Custom Verify Log Message</div>
-          <div class="rc-subcard-sub">Supports placeholders: <code>{user}</code>, <code>{userid}</code>, <code>{server}</code>, <code>{country}</code>, <code>{ip}</code></div>
-          <input class="rc-input" name="verify_log_template" value="${esc(server.verify_log_template || '')}" placeholder="e.g. Verified {user} ({country}) in {server}">
+        <!-- Custom Verify Log Template -->
+        <div class="rc-subcard" style="margin:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+            <div>
+              <div class="rc-subcard-title" style="margin:0;">Custom Verify Log Message</div>
+              <div class="rc-subcard-sub" style="margin:2px 0 0;">Click a chip to insert a placeholder into your webhook log message.</div>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${['{user}', '{userid}', '{server}', '{country}', '{ip}'].map((tag) => `<button type="button" class="rc-btn rc-btn-ghost rc-btn-sm rc-mono" style="height:26px;padding:0 8px;font-size:11px;" onclick="var el=document.getElementById('cv2LogTpl');if(el){el.value=(el.value?el.value+' ':'')+'${tag}';el.focus();}">${tag}</button>`).join('')}
+            </div>
+          </div>
+          <input id="cv2LogTpl" class="rc-input" name="verify_log_template" value="${esc(server.verify_log_template || '')}" placeholder="e.g. Verified {user} ({country}) in {server}">
         </div>
 
-        <button type="submit" name="save_messages" value="1" class="rc-btn rc-btn-primary" style="width:100%;">Save Message Templates</button>
+        <button type="submit" name="save_messages" value="1" class="rc-btn rc-btn-mint" style="width:100%;">Save Message Templates</button>
       </form>
+      <script>
+        function rcUpdateCv2Preview(){
+          var t=document.getElementById('cv2TitleInp')?.value||'Verify';
+          var e=(document.getElementById('cv2EmojiInp')?.value||'').trim();
+          var d=document.getElementById('cv2DescInp')?.value||'';
+          var c=document.getElementById('cv2ColorInp')?.value||'#86efac';
+          var pt=document.getElementById('cv2PrevTitle');
+          var pd=document.getElementById('cv2PrevDesc');
+          var pc=document.getElementById('cv2PreviewCard');
+          if(pt)pt.textContent=(e&&!e.startsWith('<')?e+' ':'')+t;
+          if(pd)pd.textContent=d;
+          if(pc)pc.style.borderLeftColor=c;
+        }
+      </script>
     </div>
   </div>
 
