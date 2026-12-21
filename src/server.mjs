@@ -1790,35 +1790,41 @@ export async function handleWebRequest(req, res) {
               : (formExpectedLtc > 0 ? formExpectedLtc : 0);
 
             const checkRes = await verifyLtcTransaction(txHash, expectedLtc, ADMIN_LTC_ADDRESS);
-            const initialStatus = checkRes.ok && checkRes.verified ? 'approved' : 'pending';
-            await db.run(
-              `INSERT INTO market_orders (listing_id, seller, buyer, buyer_email, target_guild_id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, expected_ltc, received_ltc, confirmations, status, approved_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${initialStatus === 'approved' ? "datetime('now')" : 'NULL'})`,
-              listing.id,
-              listing.owner,
-              currentUser?.username || 'guest',
-              buyerEmail,
-              targetGuild,
-              qty,
-              gross,
-              fee,
-              sellerNet,
-              txHash,
-              expectedLtc,
-              Number(checkRes.receivedLtc || 0),
-              Number(checkRes.confirmations || 0),
-              initialStatus
-            );
-            okOrder = await db.get('SELECT * FROM market_orders WHERE LOWER(tx_hash) = ? ORDER BY id DESC LIMIT 1', txHash);
-            if (initialStatus === 'approved' && okOrder) {
-              await db.run(
-                'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
-                sellerNet,
-                listing.owner
-              );
-              await addAuditLog(listing.owner, 'market', `Order #${okOrder.id} auto-confirmed (${checkRes.confirmations}/${MIN_CONFIRMATIONS} conf) — credited $${sellerNet.toFixed(2)}`);
+            if (!checkRes.ok) {
+              errMsg = checkRes.error || 'Transaction could not be verified on Litecoin mainnet. Check your TXID and try again.';
+            } else if (!checkRes.paidEnough) {
+              errMsg = checkRes.reason || `Payment mismatch: received ${Number(checkRes.receivedLtc || 0).toFixed(6)} LTC, expected ${expectedLtc.toFixed(6)} LTC to ${ADMIN_LTC_ADDRESS}.`;
             } else {
-              await addAuditLog(listing.owner, 'market', `New pending order #${okOrder?.id || ''} for ${qty} members ($${gross.toFixed(2)}) — ${Number(checkRes.confirmations || 0)}/${MIN_CONFIRMATIONS} conf`);
+              const initialStatus = checkRes.verified ? 'approved' : 'pending';
+              await db.run(
+                `INSERT INTO market_orders (listing_id, seller, buyer, buyer_email, target_guild_id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, expected_ltc, received_ltc, confirmations, status, approved_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${initialStatus === 'approved' ? "datetime('now')" : 'NULL'})`,
+                listing.id,
+                listing.owner,
+                currentUser?.username || 'guest',
+                buyerEmail,
+                targetGuild,
+                qty,
+                gross,
+                fee,
+                sellerNet,
+                txHash,
+                expectedLtc,
+                Number(checkRes.receivedLtc || 0),
+                Number(checkRes.confirmations || 0),
+                initialStatus
+              );
+              okOrder = await db.get('SELECT * FROM market_orders WHERE LOWER(tx_hash) = ? ORDER BY id DESC LIMIT 1', txHash);
+              if (initialStatus === 'approved' && okOrder) {
+                await db.run(
+                  'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                  sellerNet,
+                  listing.owner
+                );
+                await addAuditLog(listing.owner, 'market', `Order #${okOrder.id} auto-confirmed (${checkRes.confirmations}/${MIN_CONFIRMATIONS} conf) — credited $${sellerNet.toFixed(2)}`);
+              } else {
+                await addAuditLog(listing.owner, 'market', `New pending order #${okOrder?.id || ''} for ${qty} members ($${gross.toFixed(2)}) — ${Number(checkRes.confirmations || 0)}/${MIN_CONFIRMATIONS} conf`);
+              }
             }
           }
         }

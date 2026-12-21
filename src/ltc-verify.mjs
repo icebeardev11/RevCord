@@ -87,7 +87,8 @@ export async function verifyLtcTransaction(txHash, expectedLtc, targetAddress = 
         }
       }
       const receivedLtc = Number((litoshis / 1e8).toFixed(8));
-      const paidEnough = expectedLtc > 0 ? receivedLtc >= minAcceptedLtc : receivedLtc > 0;
+      const paidAddress = litoshis > 0;
+      const paidEnough = paidAddress && (expectedLtc > 0 ? receivedLtc >= minAcceptedLtc : receivedLtc > 0);
       const verified = paidEnough && confirmations >= MIN_CONFIRMATIONS;
 
       return {
@@ -97,8 +98,9 @@ export async function verifyLtcTransaction(txHash, expectedLtc, targetAddress = 
         confirmations,
         receivedLtc,
         expectedLtc: Number(expectedLtc || 0),
+        paidAddress,
         paidEnough,
-        reason: !litoshis
+        reason: !paidAddress
           ? `Transaction does not pay ${target}.`
           : !paidEnough
             ? `Underpaid: received ${receivedLtc.toFixed(6)} LTC, expected ~${Number(expectedLtc).toFixed(6)} LTC.`
@@ -127,7 +129,8 @@ export async function verifyLtcTransaction(txHash, expectedLtc, targetAddress = 
         }
       }
       const receivedLtc = Number((litoshis / 1e8).toFixed(8));
-      const paidEnough = expectedLtc > 0 ? receivedLtc >= minAcceptedLtc : receivedLtc > 0;
+      const paidAddress = litoshis > 0;
+      const paidEnough = paidAddress && (expectedLtc > 0 ? receivedLtc >= minAcceptedLtc : receivedLtc > 0);
       const verified = paidEnough && confirmations >= MIN_CONFIRMATIONS;
 
       return {
@@ -137,8 +140,9 @@ export async function verifyLtcTransaction(txHash, expectedLtc, targetAddress = 
         confirmations,
         receivedLtc,
         expectedLtc: Number(expectedLtc || 0),
+        paidAddress,
         paidEnough,
-        reason: !litoshis
+        reason: !paidAddress
           ? `Transaction does not pay ${target}.`
           : !paidEnough
             ? `Underpaid: received ${receivedLtc.toFixed(6)} LTC, expected ~${Number(expectedLtc).toFixed(6)} LTC.`
