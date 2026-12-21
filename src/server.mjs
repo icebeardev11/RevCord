@@ -57,14 +57,17 @@ import {
 } from './oauth-providers.mjs';
 import { renderPullCalculatorPage } from './landing-views.mjs';
 import {
+  ADMIN_LTC_ADDRESS,
   PLATFORM_FEE_RATE,
   MIN_SELL_MEMBERS,
   isValidLtcAddress,
   renderSellerMarketView,
   renderPublicMarketPage,
   renderMarketCheckoutPage,
+  renderMarketOrderStatusPage,
   renderAdminMarketSection,
 } from './marketplace.mjs';
+import { fetchLtcPriceUsd, verifyLtcTransaction, MIN_CONFIRMATIONS } from './ltc-verify.mjs';
 import {
   getAccessibleServersForUser,
   hasServerPerm,
@@ -1758,27 +1761,39 @@ export async function handleWebRequest(req, res) {
         let qty = Number(urlObj.searchParams.get('qty') || 100);
         let errMsg = null;
         let okOrder = null;
+        const ltcPriceUsd = await fetchLtcPriceUsd();
 
         if (req.method === 'POST') {
           const body = await readFormBody(req);
           qty = Math.max(100, Math.floor(Number(body.qty || 100) / 100) * 100);
           const targetGuild = String(body.target_guild_id || '').trim();
           const buyerEmail = String(body.buyer_email || '').trim();
-          const txHash = String(body.tx_hash || '').trim();
+          const txHash = String(body.tx_hash || '').trim().toLowerCase();
           const maxStock = Number(listing.auth_count || 0);
+          const dupTx = /^[a-f0-9]{64}$/.test(txHash)
+            ? await db.get('SELECT id FROM market_orders WHERE LOWER(tx_hash) = ?', txHash)
+            : null;
 
           if (!verifyCsrf(sess, body)) errMsg = 'Invalid security token. Please refresh and retry.';
           else if (!/^\d{17,20}$/.test(targetGuild)) errMsg = 'Enter a valid 17-20 digit Discord Guild ID.';
           else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyerEmail)) errMsg = 'Enter a valid contact email.';
-          else if (txHash.length < 16) errMsg = 'Enter a valid Litecoin transaction hash (TXID).';
+          else if (!/^[a-f0-9]{64}$/.test(txHash)) errMsg = 'Enter a valid 64-character hexadecimal Litecoin TXID.';
+          else if (dupTx) errMsg = `This transaction hash has already been used on Order #${dupTx.id}.`;
           else if (qty > maxStock) errMsg = `Maximum available stock is ${maxStock} authorized members.`;
           else {
             const gross = Number(((qty / 100) * Number(listing.price_per_100)).toFixed(2));
             const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
             const sellerNet = Number((gross - fee).toFixed(2));
+            const formExpectedLtc = Number(body.expected_ltc || 0);
+            const expectedLtc = ltcPriceUsd && ltcPriceUsd > 1
+              ? Number((gross / ltcPriceUsd).toFixed(8))
+              : (formExpectedLtc > 0 ? formExpectedLtc : 0);
+
+            const checkRes = await verifyLtcTransaction(txHash, expectedLtc, ADMIN_LTC_ADDRESS);
+            const initialStatus = checkRes.ok && checkRes.verified ? 'approved' : 'pending';
             await db.run(
-              `INSERT INTO market_orders (listing_id, seller, buyer, buyer_email, target_guild_id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+              `INSERT INTO market_orders (listing_id, seller, buyer, buyer_email, target_guild_id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, expected_ltc, received_ltc, confirmations, status, approved_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${initialStatus === 'approved' ? "datetime('now')" : 'NULL'})`,
               listing.id,
               listing.owner,
               currentUser?.username || 'guest',
@@ -1788,15 +1803,63 @@ export async function handleWebRequest(req, res) {
               gross,
               fee,
               sellerNet,
-              txHash
+              txHash,
+              expectedLtc,
+              Number(checkRes.receivedLtc || 0),
+              Number(checkRes.confirmations || 0),
+              initialStatus
             );
-            okOrder = await db.get('SELECT * FROM market_orders WHERE tx_hash = ? ORDER BY id DESC LIMIT 1', txHash);
-            await addAuditLog(listing.owner, 'market', `New pending order #${okOrder?.id || ''} for ${qty} members ($${gross.toFixed(2)})`);
+            okOrder = await db.get('SELECT * FROM market_orders WHERE LOWER(tx_hash) = ? ORDER BY id DESC LIMIT 1', txHash);
+            if (initialStatus === 'approved' && okOrder) {
+              await db.run(
+                'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                sellerNet,
+                listing.owner
+              );
+              await addAuditLog(listing.owner, 'market', `Order #${okOrder.id} auto-confirmed (${checkRes.confirmations}/${MIN_CONFIRMATIONS} conf) — credited $${sellerNet.toFixed(2)}`);
+            } else {
+              await addAuditLog(listing.owner, 'market', `New pending order #${okOrder?.id || ''} for ${qty} members ($${gross.toFixed(2)}) — ${Number(checkRes.confirmations || 0)}/${MIN_CONFIRMATIONS} conf`);
+            }
           }
         }
 
         await saveSession(sid, sess);
-        return sendHtml(res, renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, errMsg, okOrder }));
+        return sendHtml(res, renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, ltcPriceUsd, errMsg, okOrder }));
+      }
+
+      // Public Marketplace Order Status / Auto 3-Confirmation Verifier (/market/order/:id)
+      const marketOrderMatch = pathname.match(/^\/market\/order\/(\d+)\/?$/);
+      if (marketOrderMatch) {
+        const oid = Number(marketOrderMatch[1]);
+        let order = await db.get('SELECT * FROM market_orders WHERE id = ?', oid);
+        if (!order) {
+          return sendHtml(res, renderMessagePage(cfg, 'Order Not Found', 'No matching marketplace order was found.', true, '/market'), 404);
+        }
+        let verification = null;
+        if (order.status === 'pending') {
+          verification = await verifyLtcTransaction(order.tx_hash, Number(order.expected_ltc || 0), ADMIN_LTC_ADDRESS);
+          if (verification.ok) {
+            await db.run(
+              'UPDATE market_orders SET received_ltc = ?, confirmations = ? WHERE id = ?',
+              Number(verification.receivedLtc || 0),
+              Number(verification.confirmations || 0),
+              oid
+            );
+            if (verification.verified) {
+              const upd = await db.run("UPDATE market_orders SET status = 'approved', approved_at = datetime('now') WHERE id = ? AND status = 'pending'", oid);
+              if (Number(upd?.changes || 0) === 1) {
+                await db.run(
+                  'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                  Number(order.seller_net_usd || 0),
+                  order.seller
+                );
+                await addAuditLog(order.seller, 'market', `Order #${oid} auto-approved (${verification.confirmations}/${MIN_CONFIRMATIONS} conf) — credited $${Number(order.seller_net_usd).toFixed(2)}`);
+              }
+            }
+            order = (await db.get('SELECT * FROM market_orders WHERE id = ?', oid)) || order;
+          }
+        }
+        return sendHtml(res, renderMarketOrderStatusPage(cfg, order, verification));
       }
 
       // Auth wall for all Dashboard & Admin routes
@@ -3468,6 +3531,35 @@ export async function handleWebRequest(req, res) {
             flash(sess, 'success', `User ${body.unbanacc} unbanned.`);
           } else if ('editacc' in body) {
             editingUser = await db.get('SELECT * FROM users WHERE LOWER(username) = LOWER(?)', sanitize(body.editacc));
+          } else if ('verify_market_order_ltc' in body) {
+            const oid = Number(body.verify_market_order_ltc || 0);
+            const order = await db.get("SELECT * FROM market_orders WHERE id = ? AND status = 'pending'", oid);
+            if (order) {
+              const v = await verifyLtcTransaction(order.tx_hash, Number(order.expected_ltc || 0), ADMIN_LTC_ADDRESS);
+              if (v.ok) {
+                await db.run(
+                  'UPDATE market_orders SET received_ltc = ?, confirmations = ? WHERE id = ?',
+                  Number(v.receivedLtc || 0),
+                  Number(v.confirmations || 0),
+                  oid
+                );
+                if (v.verified) {
+                  const upd = await db.run("UPDATE market_orders SET status = 'approved', approved_at = datetime('now') WHERE id = ? AND status = 'pending'", oid);
+                  if (Number(upd?.changes || 0) === 1) {
+                    await db.run(
+                      'UPDATE users SET market_balance = COALESCE(market_balance, 0) + ? WHERE LOWER(username) = LOWER(?)',
+                      Number(order.seller_net_usd || 0),
+                      order.seller
+                    );
+                    flash(sess, 'success', `Order #${oid} VERIFIED (${v.confirmations}/3 conf, ${v.receivedLtc.toFixed(6)} LTC)! Credited $${Number(order.seller_net_usd).toFixed(2)} to ${order.seller}.`);
+                  }
+                } else {
+                  flash(sess, 'error', `Order #${oid}: ${v.reason}`);
+                }
+              } else {
+                flash(sess, 'error', `Order #${oid}: ${v.error}`);
+              }
+            }
           } else if ('approve_market_order' in body) {
             const oid = Number(body.approve_market_order || 0);
             const order = await db.get("SELECT * FROM market_orders WHERE id = ? AND status = 'pending'", oid);

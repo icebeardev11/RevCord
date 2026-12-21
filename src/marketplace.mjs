@@ -365,11 +365,12 @@ ${pageHead(cfg, 'Member Marketplace')}
 </html>`;
 }
 
-export function renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, errMsg = null, okOrder = null }) {
+export function renderMarketCheckoutPage(cfg, sess, currentUser, { listing, qty, ltcPriceUsd = null, errMsg = null, okOrder = null }) {
   const safeQty = Math.max(100, Math.floor(Number(qty || 100) / 100) * 100);
   const gross = Number(((safeQty / 100) * Number(listing.price_per_100)).toFixed(2));
   const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
   const sellerNet = Number((gross - fee).toFixed(2));
+  const expectedLtc = ltcPriceUsd && ltcPriceUsd > 1 ? Number((gross / ltcPriceUsd).toFixed(6)) : null;
 
   return `<!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -391,10 +392,14 @@ ${pageHead(cfg, 'Checkout — ' + listing.title)}
         ${
           okOrder
             ? `<div style="text-align:center;padding:18px 0;">
-                <div class="rc-vf-success-ring" style="margin:0 auto 16px;"><i class="fas fa-check"></i></div>
-                <h1 class="rc-vf-title" style="font-size:24px;">Order #${okOrder.id} Submitted!</h1>
-                <p class="rc-vf-bio">Payment verification is pending. Once confirmed on Litecoin, your <strong>${okOrder.quantity}</strong> members will be delivered to Guild <code>${esc(okOrder.target_guild_id)}</code>.</p>
-                <a href="${esc(appPath(cfg, '/market'))}" class="rc-vf-cta" style="margin-top:12px;">Back to Marketplace</a>
+                <div class="rc-vf-success-ring" style="margin:0 auto 16px;"><i class="fas ${okOrder.status === 'approved' ? 'fa-check' : 'fa-hourglass-half'}"></i></div>
+                <h1 class="rc-vf-title" style="font-size:24px;">Order #${okOrder.id} ${okOrder.status === 'approved' ? 'Confirmed!' : 'Submitted!'}</h1>
+                <p class="rc-vf-bio">${
+                  okOrder.status === 'approved'
+                    ? `Payment verified with <strong>${Number(okOrder.confirmations || 3)}/3+ confirmations</strong>! Your <strong>${okOrder.quantity}</strong> members are queued for Guild <code>${esc(okOrder.target_guild_id)}</code>.`
+                    : `Track live on-chain confirmation status. Your order unlocks automatically after <strong>3 Litecoin confirmations</strong> with the exact amount received.`
+                }</p>
+                <a href="${esc(appPath(cfg, `/market/order/${okOrder.id}`))}" class="rc-vf-cta" style="margin-top:12px;">Track 3-Confirmation Status &rarr;</a>
               </div>`
             : `<h1 style="margin:0 0 6px;font-family:'Outfit','Inter',sans-serif;font-size:24px;">${esc(listing.title)}</h1>
               <p style="margin:0 0 18px;font-size:13px;color:var(--text-secondary);">Seller: <strong>${esc(listing.owner)}</strong> &middot; ${Number(listing.auth_count || 0)} verified members available</p>
@@ -402,22 +407,29 @@ ${pageHead(cfg, 'Checkout — ' + listing.title)}
               <div style="padding:14px 16px;border-radius:12px;background:#050706;border:1px solid var(--border-subtle);margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;">
                 <div>
                   <div style="font-size:12px;color:var(--text-muted);">Order Summary (${safeQty} members)</div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">13% platform escrow fee ($${fee.toFixed(2)}) &middot; Seller gets $${sellerNet.toFixed(2)}</div>
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Requires <strong>3 LTC confirmations</strong> &middot; 13% escrow fee ($${fee.toFixed(2)})</div>
                 </div>
-                <div style="font-size:24px;font-weight:800;color:var(--mint);">$${gross.toFixed(2)}</div>
+                <div style="text-align:right;">
+                  <div style="font-size:24px;font-weight:800;color:var(--mint);">$${gross.toFixed(2)}</div>
+                  ${expectedLtc ? `<div style="font-size:11.5px;color:#d4dad6;font-family:'JetBrains Mono',monospace;">&approx; ${expectedLtc.toFixed(6)} LTC</div>` : ''}
+                </div>
               </div>
 
               <div style="padding:14px 16px;border-radius:12px;background:rgba(134,239,172,0.06);border:1px solid rgba(134,239,172,0.28);margin-bottom:18px;">
-                <div style="font-size:11.5px;font-weight:600;color:var(--mint);margin-bottom:6px;">SEND EXACT $${gross.toFixed(2)} USD IN LTC TO:</div>
+                <div style="font-size:11.5px;font-weight:600;color:var(--mint);margin-bottom:6px;">
+                  SEND ${expectedLtc ? `EXACT ${expectedLtc.toFixed(6)} LTC` : `$${gross.toFixed(2)} USD IN LTC`} TO:
+                </div>
                 <div class="rc-ob-copy-box" style="margin:0;">
                   <span class="rc-ob-copy-url" style="color:#fff;">${esc(ADMIN_LTC_ADDRESS)}</span>
                   <button type="button" class="rc-ob-copy-btn" onclick='RevCord.copyText(${JSON.stringify(ADMIN_LTC_ADDRESS)})' title="Copy LTC Address"><i class="far fa-copy"></i></button>
                 </div>
+                <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">2% price slippage tolerance &bull; Auto-verifies after <strong>3 confirmations</strong> on Litecoin mainnet.</div>
               </div>
 
               <form method="post">
                 ${csrfField(sess)}
                 <input type="hidden" name="qty" value="${safeQty}">
+                <input type="hidden" name="expected_ltc" value="${expectedLtc || 0}">
                 <div class="rc-form-group">
                   <label class="rc-label">Your Target Discord Guild ID</label>
                   <input class="rc-input rc-mono" name="target_guild_id" placeholder="18-digit Discord Server ID" required>
@@ -427,15 +439,68 @@ ${pageHead(cfg, 'Checkout — ' + listing.title)}
                   <input class="rc-input" type="email" name="buyer_email" value="${esc(currentUser?.email || '')}" placeholder="you@example.com" required>
                 </div>
                 <div class="rc-form-group">
-                  <label class="rc-label">LTC Transaction Hash (TXID)</label>
-                  <input class="rc-input rc-mono" name="tx_hash" placeholder="Paste your Litecoin transaction hash" minlength="16" required>
+                  <label class="rc-label">LTC Transaction Hash (TXID — 64 hex chars)</label>
+                  <input class="rc-input rc-mono" name="tx_hash" placeholder="Paste your Litecoin transaction hash" minlength="64" maxlength="64" pattern="[0-9a-fA-F]{64}" required>
                 </div>
                 <button type="submit" name="place_order" value="1" class="rc-vf-cta">
                   <span class="rc-vf-sheen" aria-hidden="true"></span>
-                  <span>Submit Order for Verification &rarr;</span>
+                  <span>Verify Payment &amp; Submit Order &rarr;</span>
                 </button>
               </form>`
         }
+      </div>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
+export function renderMarketOrderStatusPage(cfg, order, verification = null) {
+  const conf = Number(verification?.confirmations ?? order.confirmations ?? 0);
+  const pct = Math.min(100, Math.round((conf / 3) * 100));
+  const isApproved = order.status === 'approved';
+  const isRejected = order.status === 'rejected';
+  const statusMsg = verification?.reason || verification?.error || (isApproved ? 'Payment verified with 3+ confirmations!' : 'Waiting for 3 Litecoin confirmations...');
+
+  return `<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+${pageHead(cfg, `Order #${order.id} Status`, !isApproved && !isRejected ? '<meta http-equiv="refresh" content="30">' : '')}
+<body class="rc-vf-body">
+  <div class="rc-vf-grid" aria-hidden="true"></div>
+  <div class="rc-vf-beam" aria-hidden="true"></div>
+
+  <main class="rc-vf-wrap">
+    <div class="rc-vf-card-shell" style="max-width:520px;">
+      <div class="rc-vf-card" style="text-align:center;">
+        <span class="rc-vf-pill ${isApproved ? '' : isRejected ? 'err' : ''}">
+          <span class="rc-vf-pill-dot"></span>
+          ${isApproved ? 'CONFIRMED (3+)' : isRejected ? 'REJECTED' : `CONFIRMING ${Math.min(conf, 3)}/3`}
+        </span>
+
+        <h1 class="rc-vf-title" style="font-size:26px;">Order #${order.id}</h1>
+        <p class="rc-vf-bio">${esc(statusMsg)}</p>
+
+        <div style="margin:18px 0 8px;display:flex;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
+          <span>Confirmations</span>
+          <strong style="color:var(--mint);">${conf} / 3 required</strong>
+        </div>
+        <div class="rc-progress-track" style="height:8px;border-radius:999px;margin-bottom:18px;">
+          <div class="rc-progress-bar ${!isApproved && !isRejected ? 'rc-shimmer-bar' : ''}" style="width:${pct}%;border-radius:999px;"></div>
+        </div>
+
+        <div style="text-align:left;padding:14px 16px;border-radius:12px;background:#050706;border:1px solid var(--border-subtle);font-size:12.5px;display:grid;gap:8px;margin-bottom:18px;">
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-muted);">Amount Due</span><strong style="color:#fff;">$${Number(order.gross_usd).toFixed(2)} ${Number(order.expected_ltc || 0) > 0 ? `(${Number(order.expected_ltc).toFixed(6)} LTC)` : ''}</strong></div>
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-muted);">Received On-Chain</span><strong style="color:var(--mint);">${Number(verification?.receivedLtc ?? order.received_ltc ?? 0).toFixed(6)} LTC</strong></div>
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-muted);">Quantity</span><strong>${order.quantity} members</strong></div>
+          <div style="display:flex;justify-content:space-between;"><span style="color:var(--text-muted);">Target Guild</span><code class="rc-mono">${esc(order.target_guild_id)}</code></div>
+          <div style="display:flex;justify-content:space-between;gap:8px;"><span style="color:var(--text-muted);">TXID</span><code class="rc-mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">${esc(order.tx_hash)}</code></div>
+        </div>
+
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+          <a href="${esc(appPath(cfg, `/market/order/${order.id}`))}" class="rc-btn rc-btn-mint"><i class="fas fa-sync-alt"></i> Check On-Chain Now</a>
+          <a href="${esc(appPath(cfg, '/market'))}" class="rc-btn rc-btn-ghost">Back to Marketplace</a>
+        </div>
+        ${!isApproved && !isRejected ? `<div class="rc-vf-note" style="margin-top:14px;">Auto-checking every 30 seconds until 3 confirmations arrive.</div>` : ''}
       </div>
     </div>
   </main>
@@ -461,26 +526,26 @@ export function renderAdminMarketSection(cfg, sess, { pendingOrders, payoutQueue
     <div class="rc-table-wrap" style="margin-bottom:20px;">
       <table class="rc-table">
         <thead>
-          <tr><th>Order</th><th>Seller</th><th>Target Guild</th><th>Qty</th><th>Gross</th><th>Fee (13%)</th><th>Seller (87%)</th><th>LTC TXID</th><th style="text-align:right;">Actions</th></tr>
+          <tr><th>Order</th><th>Seller</th><th>Guild</th><th>Qty</th><th>USD / LTC</th><th>Conf</th><th>TXID</th><th style="text-align:right;">Actions</th></tr>
         </thead>
         <tbody>
           ${
             pendingOrders.length === 0
-              ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:20px;">No pending marketplace orders.</td></tr>`
+              ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px;">No pending marketplace orders.</td></tr>`
               : pendingOrders
                   .map(
                     (o) => `<tr>
                       <td>#${o.id}</td>
-                      <td><strong>${esc(o.seller)}</strong></td>
-                      <td class="rc-mono">${esc(o.target_guild_id)}</td>
+                      <td><strong>${esc(o.seller)}</strong><div style="font-size:11px;color:var(--text-muted);">Net $${Number(o.seller_net_usd).toFixed(2)}</div></td>
+                      <td class="rc-mono" style="font-size:11.5px;">${esc(o.target_guild_id)}</td>
                       <td>${o.quantity}</td>
-                      <td>$${Number(o.gross_usd).toFixed(2)}</td>
-                      <td style="color:var(--mint);">$${Number(o.fee_usd).toFixed(2)}</td>
-                      <td>$${Number(o.seller_net_usd).toFixed(2)}</td>
-                      <td><button type="button" class="rc-btn rc-btn-ghost rc-btn-sm rc-mono" onclick='RevCord.copyText(${JSON.stringify(o.tx_hash)})'>${esc(o.tx_hash.slice(0, 10))}...</button></td>
+                      <td><strong>$${Number(o.gross_usd).toFixed(2)}</strong><div style="font-size:10.5px;color:var(--text-muted);font-family:'JetBrains Mono',monospace;">${Number(o.received_ltc || 0).toFixed(4)}/${Number(o.expected_ltc || 0).toFixed(4)}</div></td>
+                      <td><span class="rc-badge ${Number(o.confirmations || 0) >= 3 ? 'rc-badge-blue' : 'rc-badge-neutral'}">${Number(o.confirmations || 0)}/3</span></td>
+                      <td><button type="button" class="rc-btn rc-btn-ghost rc-btn-sm rc-mono" onclick='RevCord.copyText(${JSON.stringify(o.tx_hash)})'>${esc(o.tx_hash.slice(0, 8))}...</button></td>
                       <td style="text-align:right;">
-                        <form method="post" style="display:inline-flex;gap:6px;">
+                        <form method="post" style="display:inline-flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
                           ${csrfField(sess)}
+                          <button type="submit" name="verify_market_order_ltc" value="${o.id}" class="rc-btn rc-btn-ghost rc-btn-sm" title="Check Litecoin on-chain">Check LTC</button>
                           <button type="submit" name="approve_market_order" value="${o.id}" class="rc-btn rc-btn-mint rc-btn-sm">Approve</button>
                           <button type="submit" name="reject_market_order" value="${o.id}" class="rc-btn rc-btn-danger-outline rc-btn-sm">Reject</button>
                         </form>
