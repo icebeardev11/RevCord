@@ -159,7 +159,7 @@ export function renderServerSettingsView(
         <!-- Style Presets Strip -->
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid var(--border-subtle);">
           <span style="font-size:13px;color:var(--text-muted);margin-right:4px;">Templates:</span>
-          <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick="rcApplyPreset('#4f46e5', 'Verify with Discord')">Indigo Shield</button>
+          <button type="button" class="rc-btn rc-btn-mint rc-btn-sm" onclick="rcApplyPreset('#86efac', 'Verify with Discord')">Obsidian Mint</button>
           <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick="rcApplyPreset('#5865f2', 'Authenticate Discord')">Discord Blurple</button>
           <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick="rcApplyPreset('#10b981', 'Complete Verification')">Emerald Guard</button>
           <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick="rcApplyPreset('#e11d48', 'Verify Access')">Crimson Vault</button>
@@ -200,21 +200,43 @@ export function renderServerSettingsView(
             </div>
           </div>
 
-          <!-- Right Live Browser Preview -->
-          <div class="rc-preview-browser">
-            <div class="rc-preview-bar">
-              <span><i class="fas fa-lock" style="margin-right:6px;color:var(--accent-emerald);"></i>${esc(verifyUrl.replace(/^https?:\/\//, ''))}</span>
-              <span style="font-size:12px;color:var(--text-muted);">Live Preview</span>
+          <!-- Right Live Browser Preview (mirrors real animated /v/:server page) -->
+          <div class="rc-preview-browser" style="background:#020303;border-color:#1a211d;overflow:hidden;">
+            <div class="rc-preview-bar" style="background:#070a09;border-bottom:1px solid #181f1b;">
+              <span><i class="fas fa-lock" style="margin-right:6px;color:var(--mint);"></i>${esc(verifyUrl.replace(/^https?:\/\//, ''))}</span>
+              <span style="font-size:11.5px;color:var(--mint);font-weight:600;">Live Preview</span>
             </div>
-            <div id="custPreviewCanvas" class="rc-preview-canvas" style="${server.banner_url ? `background-image:linear-gradient(rgba(9,9,13,0.72),rgba(9,9,13,0.84)),url('${esc(server.banner_url)}');` : ''}">
-              <div class="rc-preview-card">
-                <img id="custPrevAvatar" src="${esc(pic)}" style="width:74px;height:74px;border-radius:6px;object-fit:cover;border:1px solid var(--border-strong);margin:0 auto 12px;display:block;" onerror="this.src='${esc(appPath(cfg, '/assets/default-avatar.svg'))}'" alt="">
-                <h3 id="custPrevTitle" style="margin:0 0 8px;font-size:21px;font-weight:700;">${esc(server.display_name || server.name)}</h3>
-                <p id="custPrevBio" style="margin:0 0 20px;font-size:13.5px;color:var(--text-secondary);">${esc(server.verify_bio || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.')}</p>
-                <div id="custPrevBtn" style="height:44px;border-radius:6px;background:${esc(server.accent_color || '#4f46e5')};color:#fff;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px;">
-                  <i class="fab fa-discord"></i> <span id="custPrevBtnText">${esc(server.button_text || 'Verify with Discord')}</span>
+            <div id="custPreviewCanvas" class="rc-preview-canvas" style="position:relative;overflow:hidden;padding:34px 20px;background-color:#020303;background-image:${server.banner_url ? `linear-gradient(rgba(2,3,3,0.78),rgba(2,3,3,0.92)),url('${esc(server.banner_url)}')` : 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)'};background-size:${server.banner_url ? 'cover' : '24px 24px'};background-position:center;--vf-accent:${esc((server.accent_color && !/^#(4f46e5|5865f2|6366f1)$/i.test(server.accent_color)) ? server.accent_color : '#86efac')};--vf-ink:${esc((server.accent_color && !/^#(4f46e5|5865f2|6366f1)$/i.test(server.accent_color)) ? '#ffffff' : '#03150d')};">
+              <div class="rc-vf-card-shell" style="max-width:360px;margin:0 auto;">
+                <div class="rc-vf-card" style="padding:26px 22px 20px;">
+                  <div class="rc-vf-pill" style="margin-bottom:14px;">
+                    <span class="rc-vf-pill-dot"></span>
+                    <span>ENCRYPTED GATE</span>
+                  </div>
+                  <div class="rc-vf-avatar-stage" style="width:108px;height:108px;margin:0 auto 14px;">
+                    <div class="rc-vf-orbit-outer" style="width:106px;height:106px;"></div>
+                    <div class="rc-vf-orbit-inner" style="width:86px;height:86px;"></div>
+                    <div class="rc-vf-avatar-glow"></div>
+                    <img id="custPrevAvatar" class="rc-vf-avatar" style="width:70px;height:70px;" src="${esc(pic)}" onerror="this.src='${esc(appPath(cfg, '/assets/default-avatar.svg'))}'" alt="">
+                  </div>
+                  <h3 id="custPrevTitle" class="rc-vf-title" style="font-size:24px;margin-bottom:6px;">${esc(server.display_name || server.name)}</h3>
+                  <p id="custPrevBio" class="rc-vf-bio" style="font-size:12.5px;margin-bottom:14px;">${esc(server.verify_bio || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.')}</p>
+                  <div class="rc-vf-badges" style="margin-bottom:16px;">
+                    <span><i class="fab fa-discord"></i> OAuth2</span>
+                    <span><i class="fas fa-shield-alt"></i> Anti-VPN</span>
+                    <span><i class="fas fa-lock"></i> Encrypted</span>
+                  </div>
+                  <div id="custPrevBtn" class="rc-vf-cta" style="height:44px;font-size:13.5px;">
+                    <span class="rc-vf-sheen" aria-hidden="true"></span>
+                    <i class="fab fa-discord" style="font-size:16px;"></i>
+                    <span id="custPrevBtnText">${esc(server.button_text || 'Verify with Discord')}</span>
+                    <span class="rc-vf-arrow">&rarr;</span>
+                  </div>
+                  <div class="rc-vf-foot" style="margin-top:16px;padding-top:12px;">
+                    <i class="fas fa-shield-alt" style="color:var(--vf-accent);font-size:10px;"></i>
+                    <span>Secured by ${esc(cfg.appName)} &middot; Privacy</span>
+                  </div>
                 </div>
-                <div style="height:38px;border-radius:6px;border:1px solid var(--danger-border);color:#f87171;font-size:13.5px;display:flex;align-items:center;justify-content:center;">Opt Out</div>
               </div>
             </div>
           </div>
@@ -762,22 +784,36 @@ export function renderServerSettingsView(
     }
     function rcUpdateCustPreview() {
       var t = document.getElementById('custTitle')?.value || ${JSON.stringify(server.name)};
-      var b = document.getElementById('custBio')?.value || 'Authorize with Discord so your membership & role can be safely restored.';
+      var b = document.getElementById('custBio')?.value || 'Authorize with Discord so your membership & role can be safely restored if this community is lost or migrated.';
       var av = document.getElementById('custAvatar')?.value || '/assets/default-avatar.svg';
       var bn = document.getElementById('custBanner')?.value || '';
       var bt = document.getElementById('custBtnText')?.value || 'Verify with Discord';
-      var col = document.getElementById('custColor')?.value || '#4f46e5';
+      var col = document.getElementById('custColor')?.value || '#86efac';
+
+      // Auto-pick crisp button text contrast based on accent luminance
+      var ink = '#03150d';
+      if (/^#[0-9a-fA-F]{6}$/.test(col)) {
+        var r = parseInt(col.slice(1, 3), 16);
+        var g = parseInt(col.slice(3, 5), 16);
+        var bl = parseInt(col.slice(5, 7), 16);
+        ink = (0.299 * r + 0.587 * g + 0.114 * bl) > 155 ? '#03150d' : '#ffffff';
+      }
 
       document.getElementById('custPrevTitle').textContent = t;
       document.getElementById('custPrevBio').textContent = b;
       document.getElementById('custPrevBtnText').textContent = bt;
-      document.getElementById('custPrevBtn').style.background = col;
       document.getElementById('custPrevAvatar').src = av;
       var cvs = document.getElementById('custPreviewCanvas');
-      if (bn) {
-        cvs.style.backgroundImage = "linear-gradient(rgba(9,9,13,0.72),rgba(9,9,13,0.84)),url('" + bn.replace(/'/g, '') + "')";
-      } else {
-        cvs.style.backgroundImage = '';
+      if (cvs) {
+        cvs.style.setProperty('--vf-accent', col);
+        cvs.style.setProperty('--vf-ink', ink);
+        if (bn) {
+          cvs.style.backgroundImage = "linear-gradient(rgba(2,3,3,0.78),rgba(2,3,3,0.92)),url('" + bn.replace(/'/g, '') + "')";
+          cvs.style.backgroundSize = 'cover';
+        } else {
+          cvs.style.backgroundImage = 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)';
+          cvs.style.backgroundSize = '24px 24px';
+        }
       }
     }
     function rcApplyPreset(color, btnText) {
