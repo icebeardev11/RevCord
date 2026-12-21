@@ -89,6 +89,9 @@ export function renderSellerMarketView(cfg, sess, user, { servers, listings, sal
       <button type="button" class="rc-btn rc-btn-ghost" data-modal-open="rcPayoutAddrModal">
         <i class="fas fa-wallet"></i> Set payout address
       </button>
+      <a href="${esc(appPath(cfg, '/dashboard/market/ledger'))}" class="rc-btn rc-btn-ghost">
+        <i class="fas fa-book"></i> Sales &amp; Payout Ledger
+      </a>
     </div>
     <div style="font-size:12.5px;color:var(--text-muted);">
       Eligible servers (&ge;${MIN_SELL_MEMBERS} auth): <strong style="color:var(--text-primary);">${eligibleServers.length}</strong> &middot; Fee: <strong style="color:var(--mint);">13%</strong>
@@ -148,40 +151,20 @@ export function renderSellerMarketView(cfg, sess, user, { servers, listings, sal
     </div>
   </div>
 
-  <!-- Recent Sales + Payout History -->
-  <div class="rc-ob-bottom-grid">
-    <div class="rc-ob-panel">
-      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Recent Sales</div>
-      ${
-        sales.length === 0
-          ? `<div class="rc-ob-empty" style="min-height:110px;"><i class="fas fa-receipt"></i><span>No orders yet</span></div>`
-          : `<div class="rc-table-wrap"><table class="rc-table">
-              <thead><tr><th>Qty</th><th>Gross</th><th>Net (87%)</th><th>Status</th></tr></thead>
-              <tbody>${sales.map((o) => `<tr>
-                <td>${o.quantity}</td>
-                <td>$${Number(o.gross_usd).toFixed(2)}</td>
-                <td style="color:var(--mint);font-weight:600;">$${Number(o.seller_net_usd).toFixed(2)}</td>
-                <td><span class="rc-badge ${o.status === 'approved' ? 'rc-badge-blue' : o.status === 'rejected' ? 'rc-badge-danger' : 'rc-badge-neutral'}">${esc(o.status)}</span></td>
-              </tr>`).join('')}</tbody>
-            </table></div>`
-      }
+  <!-- Clean Ledger CTA Card (replaces cramped inline tables) -->
+  <div class="rc-card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:20px 22px;">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <span class="rc-ob-stat-chip" style="width:40px;height:40px;font-size:16px;"><i class="fas fa-book"></i></span>
+      <div>
+        <div style="font-size:15px;font-weight:600;color:var(--text-primary);">Recent Sales &amp; Payout History</div>
+        <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">
+          ${sales.length} sale${sales.length === 1 ? '' : 's'} &middot; ${payouts.length} payout${payouts.length === 1 ? '' : 's'} &mdash; view your full immutable ledger copy &amp; export CSV.
+        </div>
+      </div>
     </div>
-
-    <div class="rc-ob-panel">
-      <div class="rc-ob-panel-title" style="margin-bottom:10px;">Payout History</div>
-      ${
-        payouts.length === 0
-          ? `<div class="rc-ob-empty" style="min-height:110px;"><i class="fas fa-money-check-alt"></i><span>No payouts sent yet</span></div>`
-          : `<div class="rc-table-wrap"><table class="rc-table">
-              <thead><tr><th>Amount</th><th>Address</th><th>Paid At</th></tr></thead>
-              <tbody>${payouts.map((p) => `<tr>
-                <td style="color:var(--mint);font-weight:600;">$${Number(p.amount_usd).toFixed(2)}</td>
-                <td class="rc-mono" style="font-size:11.5px;">${esc(p.ltc_address.slice(0, 8))}...${esc(p.ltc_address.slice(-6))}</td>
-                <td style="font-size:11.5px;color:var(--text-muted);">${esc((p.paid_at || '').slice(0, 10))}</td>
-              </tr>`).join('')}</tbody>
-            </table></div>`
-      }
-    </div>
+    <a href="${esc(appPath(cfg, '/dashboard/market/ledger'))}" class="rc-btn rc-btn-mint">
+      Open Ledger &rarr;
+    </a>
   </div>
 
   <!-- Sell Members Modal -->
@@ -265,6 +248,124 @@ export function renderSellerMarketView(cfg, sess, user, { servers, listings, sal
       setInterval(tick, 1000);
     })();
   </script>`;
+}
+
+export function renderMarketLedgerView(cfg, user, { sales, payouts, filter = 'all' }) {
+  const balance = Number(user.market_balance || 0);
+  const totalEarned = (sales || [])
+    .filter((o) => o.status === 'approved')
+    .reduce((sum, o) => sum + Number(o.seller_net_usd || 0), 0);
+  const totalPaid = (payouts || []).reduce((sum, p) => sum + Number(p.amount_usd || 0), 0);
+
+  const saleEntries = (sales || []).map((o) => ({
+    ts: String(o.approved_at || o.created_at || ''),
+    kind: 'sale',
+    ref: `Order #${o.id}`,
+    detail: `${Number(o.quantity || 0)} members • Gross $${Number(o.gross_usd || 0).toFixed(2)} • Fee $${Number(o.fee_usd || 0).toFixed(2)}`,
+    amount: Number(o.seller_net_usd || 0),
+    sign: '+',
+    status: o.status,
+    tx: String(o.tx_hash || ''),
+  }));
+
+  const payoutEntries = (payouts || []).map((p) => ({
+    ts: String(p.paid_at || ''),
+    kind: 'payout',
+    ref: `Payout #${p.id}`,
+    detail: `Sent to ${String(p.ltc_address || '').slice(0, 10)}...${String(p.ltc_address || '').slice(-6)}`,
+    amount: Number(p.amount_usd || 0),
+    sign: '-',
+    status: 'paid',
+    tx: String(p.tx_hash || ''),
+  }));
+
+  let rows = [...saleEntries, ...payoutEntries].sort((a, b) => b.ts.localeCompare(a.ts));
+  if (filter === 'sales') rows = rows.filter((r) => r.kind === 'sale');
+  else if (filter === 'payouts') rows = rows.filter((r) => r.kind === 'payout');
+
+  return `
+  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+    <a href="${esc(appPath(cfg, '/dashboard/market'))}" class="rc-btn rc-btn-ghost rc-btn-sm">&larr; Back to Sell Members</a>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <a href="${esc(appPath(cfg, '/dashboard/market/ledger?filter=all'))}" class="rc-btn rc-btn-sm ${filter === 'all' ? 'rc-btn-mint' : 'rc-btn-ghost'}" style="border-radius:999px;">All (${saleEntries.length + payoutEntries.length})</a>
+      <a href="${esc(appPath(cfg, '/dashboard/market/ledger?filter=sales'))}" class="rc-btn rc-btn-sm ${filter === 'sales' ? 'rc-btn-mint' : 'rc-btn-ghost'}" style="border-radius:999px;">Sales (${saleEntries.length})</a>
+      <a href="${esc(appPath(cfg, '/dashboard/market/ledger?filter=payouts'))}" class="rc-btn rc-btn-sm ${filter === 'payouts' ? 'rc-btn-mint' : 'rc-btn-ghost'}" style="border-radius:999px;">Payouts (${payoutEntries.length})</a>
+      <button type="button" class="rc-btn rc-btn-ghost rc-btn-sm" onclick="RevCord.exportTableCsv('rcLedgerTable','revcord-ledger.csv')"><i class="fas fa-download"></i> CSV</button>
+    </div>
+  </div>
+
+  <!-- 3 Ledger Summary Cards -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px;">
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Total Earned (87% Net)</span><span class="rc-ob-stat-chip"><i class="fas fa-arrow-down"></i></span></div>
+      <div class="rc-ob-stat-val" style="color:var(--mint);margin-top:10px;">$${totalEarned.toFixed(2)}</div>
+    </div>
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Total Paid Out</span><span class="rc-ob-stat-chip"><i class="fas fa-paper-plane"></i></span></div>
+      <div class="rc-ob-stat-val" style="margin-top:10px;">$${totalPaid.toFixed(2)}</div>
+    </div>
+    <div class="rc-ob-stat-card" style="min-height:106px;">
+      <div class="rc-ob-stat-head"><span class="rc-ob-stat-label">Available Balance</span><span class="rc-ob-stat-chip"><i class="fas fa-wallet"></i></span></div>
+      <div class="rc-ob-stat-val" style="margin-top:10px;">$${balance.toFixed(2)}</div>
+    </div>
+  </div>
+
+  <!-- Read-Only Ledger Copy Table -->
+  <div class="rc-card" style="padding:0;">
+    <div style="padding:16px 20px;border-bottom:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <div>
+        <strong style="font-size:15px;">Account Ledger</strong>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">Read-only verified record scoped to your account (<strong>${esc(user.username)}</strong>).</div>
+      </div>
+      <span class="rc-badge rc-badge-blue"><i class="fas fa-lock" style="margin-right:4px;"></i> Verified Ledger</span>
+    </div>
+    <div class="rc-table-wrap">
+      <table id="rcLedgerTable" class="rc-table">
+        <thead>
+          <tr>
+            <th>Date (UTC)</th>
+            <th>Type</th>
+            <th>Reference</th>
+            <th>Details</th>
+            <th>Amount</th>
+            <th>Status</th>
+            <th style="text-align:right;">TXID</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            rows.length === 0
+              ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:44px 16px;">No ledger entries yet. Completed sales and weekly Friday LTC payouts appear here automatically.</td></tr>`
+              : rows
+                  .map(
+                    (r) => `<tr>
+                      <td class="rc-mono" style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">${esc(r.ts.slice(0, 16) || '—')}</td>
+                      <td>
+                        <span class="rc-badge ${r.kind === 'sale' ? 'rc-badge-blue' : 'rc-badge-neutral'}">
+                          ${r.kind === 'sale' ? 'SALE' : 'PAYOUT'}
+                        </span>
+                      </td>
+                      <td><strong>${esc(r.ref)}</strong></td>
+                      <td style="font-size:12.5px;color:var(--text-secondary);">${esc(r.detail)}</td>
+                      <td style="font-family:'JetBrains Mono',monospace;font-weight:700;white-space:nowrap;color:${r.kind === 'sale' ? 'var(--mint)' : '#f87171'};">
+                        ${r.sign}$${r.amount.toFixed(2)}
+                      </td>
+                      <td><span class="rc-badge ${r.status === 'approved' || r.status === 'paid' ? 'rc-badge-blue' : r.status === 'rejected' ? 'rc-badge-danger' : 'rc-badge-neutral'}">${esc(r.status)}</span></td>
+                      <td style="text-align:right;">
+                        ${
+                          r.tx
+                            ? `<button type="button" class="rc-btn rc-btn-ghost rc-btn-sm rc-mono" style="height:26px;font-size:11px;" onclick='RevCord.copyText(${JSON.stringify(r.tx)})'>${esc(r.tx.slice(0, 8))}... <i class="far fa-copy"></i></button>`
+                            : '<span style="color:var(--text-muted);font-size:12px;">—</span>'
+                        }
+                      </td>
+                    </tr>`
+                  )
+                  .join('')
+          }
+        </tbody>
+      </table>
+    </div>
+  </div>`;
 }
 
 export function renderPublicMarketPage(cfg, currentUser, { listings, category, sort, query }) {

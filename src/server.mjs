@@ -62,6 +62,7 @@ import {
   MIN_SELL_MEMBERS,
   isValidLtcAddress,
   renderSellerMarketView,
+  renderMarketLedgerView,
   renderPublicMarketPage,
   renderMarketCheckoutPage,
   renderMarketOrderStatusPage,
@@ -1914,6 +1915,33 @@ export async function handleWebRequest(req, res) {
       const ownedUserServers = accessCtx.ownedServers;
       const allUserServers = accessCtx.allServers;
       const activeUserServers = allUserServers.filter((s) => !s.deleted_at);
+
+      // Seller Sales & Payout Ledger (/dashboard/market/ledger) — strictly read-only, owner-scoped
+      if (pathname === '/dashboard/market/ledger' || pathname === '/dashboard/market/ledger/') {
+        if (req.method !== 'GET') {
+          return sendHtml(res, renderMessagePage(cfg, 'Method Not Allowed', 'Ledger is read-only.', true, '/dashboard/market/ledger'), 405);
+        }
+        const filterRaw = String(urlObj.searchParams.get('filter') || 'all').toLowerCase();
+        const filter = filterRaw === 'sales' || filterRaw === 'payouts' ? filterRaw : 'all';
+        const sales = await db.all('SELECT id, quantity, gross_usd, fee_usd, seller_net_usd, tx_hash, status, created_at, approved_at FROM market_orders WHERE LOWER(seller) = LOWER(?) ORDER BY id DESC LIMIT 200', currentUser.username);
+        const payouts = await db.all('SELECT id, ltc_address, amount_usd, tx_hash, paid_at FROM market_payouts WHERE LOWER(seller) = LOWER(?) ORDER BY id DESC LIMIT 100', currentUser.username);
+        const freshUser = (await db.get('SELECT id, username, email, admin, darkmode, market_balance, ltc_payout_address FROM users WHERE id = ?', currentUser.id)) || currentUser;
+        const flashes = takeFlashes(sess);
+        await saveSession(sid, sess);
+        return sendHtml(
+          res,
+          renderAppShell(
+            cfg,
+            freshUser,
+            allUserServers,
+            null,
+            flashes,
+            'Sales & Payout Ledger',
+            'market',
+            renderMarketLedgerView(cfg, freshUser, { sales, payouts, filter })
+          )
+        );
+      }
 
       // Sell Members Dashboard (/dashboard/market)
       if (pathname === '/dashboard/market' || pathname === '/dashboard/market/') {
