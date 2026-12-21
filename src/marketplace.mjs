@@ -5,6 +5,21 @@ export const ADMIN_LTC_ADDRESS = 'LbmwwCBoiuYuRwXqELLxx12p8SGvhvTp3V';
 export const PLATFORM_FEE_RATE = 0.13;
 export const MIN_SELL_MEMBERS = 100;
 
+export const DEMO_LISTING = {
+  id: 0,
+  owner: 'revcord-demo',
+  server_id: 0,
+  server_name: 'RevCord Demo Vault',
+  guildid: '000000000000000000',
+  title: 'Active Gaming & Chill Community (DEMO)',
+  category: 'Gaming',
+  price_per_100: 1.5,
+  min_qty: 100,
+  auth_count: 250,
+  status: 'active',
+  is_demo: true,
+};
+
 export const MARKET_CATEGORIES = [
   'All',
   'Gaming',
@@ -441,7 +456,10 @@ ${pageHead(cfg, 'Member Marketplace')}
                     <div style="font-size:11.5px;color:var(--text-muted);">Per 100</div>
                   </div>
                   <div style="flex:1;min-width:220px;">
-                    <div style="font-size:15.5px;font-weight:600;color:var(--text-primary);margin-bottom:4px;">${esc(l.title)}</div>
+                    <div style="font-size:15.5px;font-weight:600;color:var(--text-primary);margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span>${esc(l.title)}</span>
+                      ${l.is_demo ? `<span class="rc-badge rc-badge-blue" style="font-size:10px;">DEMO</span>` : ''}
+                    </div>
                     <div style="font-size:12.5px;color:var(--text-secondary);display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                       <span>Seller: <strong style="color:var(--text-primary);">${esc(l.owner)}</strong></span>
                       <span class="rc-badge rc-badge-neutral">${esc(l.category)}</span>
@@ -488,6 +506,7 @@ ${pageHead(cfg, 'Checkout — ' + listing.title)}
           <span class="rc-vf-pill" style="margin:0;"><span class="rc-vf-pill-dot"></span> LTC CHECKOUT</span>
         </div>
 
+        ${listing.is_demo ? `<div class="rc-alert rc-alert-info"><i class="fas fa-flask"></i><span><strong>Demo Listing:</strong> Test the live LTC conversion, copy wallet, and strict 64-hex TXID verification flow here.</span></div>` : ''}
         ${errMsg ? `<div class="rc-alert rc-alert-error"><i class="fas fa-exclamation-triangle"></i><span>${esc(errMsg)}</span></div>` : ''}
 
         ${

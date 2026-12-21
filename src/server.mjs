@@ -60,6 +60,7 @@ import {
   ADMIN_LTC_ADDRESS,
   PLATFORM_FEE_RATE,
   MIN_SELL_MEMBERS,
+  DEMO_LISTING,
   isValidLtcAddress,
   renderSellerMarketView,
   renderMarketLedgerView,
@@ -1736,8 +1737,12 @@ export async function handleWebRequest(req, res) {
           ORDER BY l.id DESC
         `);
 
+        if (rawListings.length === 0) {
+          rawListings.push(DEMO_LISTING);
+        }
+
         let listings = rawListings.filter((l) => {
-          if (Number(l.auth_count || 0) < MIN_SELL_MEMBERS) return false;
+          if (!l.is_demo && Number(l.auth_count || 0) < MIN_SELL_MEMBERS) return false;
           if (category && category !== 'All' && l.category !== category) return false;
           if (query) {
             const ql = query.toLowerCase();
@@ -1757,14 +1762,16 @@ export async function handleWebRequest(req, res) {
       const marketCheckoutMatch = pathname.match(/^\/market\/checkout\/(\d+)\/?$/);
       if (marketCheckoutMatch) {
         const lid = Number(marketCheckoutMatch[1]);
-        const listing = await db.get(
-          `SELECT l.*, s.name AS server_name,
-             (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
-           FROM market_listings l
-           LEFT JOIN servers s ON s.id = l.server_id
-           WHERE l.id = ? AND l.status = 'active' AND s.deleted_at IS NULL`,
-          lid
-        );
+        const listing = lid === 0
+          ? DEMO_LISTING
+          : await db.get(
+              `SELECT l.*, s.name AS server_name,
+                 (SELECT COUNT(*) FROM members m WHERE m.server = l.guildid AND m.authorized = 1) AS auth_count
+               FROM market_listings l
+               LEFT JOIN servers s ON s.id = l.server_id
+               WHERE l.id = ? AND l.status = 'active' AND s.deleted_at IS NULL`,
+              lid
+            );
         if (!listing) {
           return sendHtml(res, renderMessagePage(cfg, 'Listing Not Found', 'This marketplace listing is no longer available.', true, '/market'), 404);
         }
