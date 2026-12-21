@@ -4592,3 +4592,268 @@ code, .rc-mono {
   text-transform: uppercase;
   color: #7c8982;
 }
+
+
+/* =====================================================================
+   UNIFIED OBSIDIAN & MINT POLISH FOR ALL SUB-PAGES
+   Members, Servers, Bots, Backups, Logs, Blacklist, Teams, Settings,
+   Developers, Admin, Wizards, Modals, Tables, Tabs & Auth
+   ===================================================================== */
+
+/* Typography consistency across every page */
+.rc-card-title,
+.rc-auth-title,
+.rc-modal-head h3 {
+  font-family: 'Outfit', 'Inter', sans-serif;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+.rc-card-sub,
+.rc-subcard-sub,
+.rc-setting-row-sub,
+.rc-help {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* Subcards & Setting Rows */
+.rc-subcard {
+  background: #060807;
+  border: 1px solid var(--border-subtle);
+  border-radius: 13px;
+  padding: 18px 20px;
+}
+.rc-subcard-title {
+  font-family: 'Outfit', 'Inter', sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.rc-setting-row {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 12px 0;
+}
+.rc-setting-row:last-child { border-bottom: none; }
+.rc-setting-row-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Metric Cards (Members, Bots, etc.) */
+.rc-metric-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  padding: 18px 20px;
+  transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;
+}
+.rc-metric-card:hover {
+  border-color: rgba(134, 239, 172, 0.28);
+  background: #0c100e;
+  transform: translateY(-2px);
+}
+.rc-metric-top {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.rc-metric-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--mint-soft);
+  color: var(--mint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+}
+.rc-metric-num {
+  font-family: 'Outfit', 'Inter', sans-serif;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+.rc-metric-foot {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Clean Unified Tables */
+.rc-table-wrap {
+  border-radius: 12px;
+  border-color: var(--border-subtle);
+}
+.rc-table {
+  font-size: 13.5px;
+}
+.rc-table thead th {
+  background: #060807;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.rc-table tbody td {
+  padding: 13px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+  color: var(--text-primary);
+}
+.rc-table tbody tr {
+  transition: background 0.14s ease;
+}
+.rc-table tbody tr:hover {
+  background: #0c100e;
+}
+.rc-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Tabs Bar (Server Settings) */
+.rc-tabs {
+  background: #060807;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 4px;
+}
+.rc-tab-btn {
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.rc-tab-btn:hover {
+  background: #0e1311;
+  color: var(--text-primary);
+}
+.rc-tab-btn.active {
+  background: var(--mint-soft);
+  color: var(--mint);
+  border-color: rgba(134, 239, 172, 0.22);
+}
+
+/* Toggles & Sliders */
+.rc-switch input:checked + .rc-switch-slider {
+  background: var(--mint);
+}
+.rc-switch input:checked + .rc-switch-slider::before {
+  background: var(--mint-ink);
+}
+.rc-slider {
+  accent-color: var(--mint);
+}
+
+/* Badges */
+.rc-badge {
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+}
+.rc-badge-success {
+  background: var(--mint-soft);
+  color: var(--mint);
+  border: 1px solid rgba(134, 239, 172, 0.24);
+}
+.rc-badge-neutral {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Health & Info Banners */
+.rc-health-ok,
+.rc-info-box {
+  background: #060908;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+.rc-health-ok {
+  border-color: rgba(134, 239, 172, 0.24);
+  background: rgba(134, 239, 172, 0.05);
+}
+.rc-health-danger {
+  border-radius: 12px;
+}
+
+/* Alerts */
+.rc-alert {
+  border-radius: 11px;
+  font-size: 13.5px;
+}
+.rc-alert-success {
+  background: rgba(134, 239, 172, 0.09);
+  border-color: rgba(134, 239, 172, 0.28);
+  color: #b7f7ce;
+}
+.rc-alert-info {
+  background: rgba(94, 234, 212, 0.08);
+  border-color: rgba(94, 234, 212, 0.25);
+  color: #99f6e4;
+}
+
+/* Dropdown Menus & Modals */
+.rc-dropdown-menu {
+  background: #090c0b;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.8);
+}
+.rc-dropdown-item {
+  border-radius: 8px;
+  font-size: 13px;
+}
+.rc-dropdown-item:hover {
+  background: #121715;
+  color: var(--text-primary);
+}
+.rc-modal {
+  background: #090c0b;
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  box-shadow: 0 36px 100px rgba(0, 0, 0, 0.88);
+}
+
+/* Bot Footer Bar & FAB */
+.rc-bot-footer-bar {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+}
+.rc-fab {
+  background: var(--mint);
+  color: var(--mint-ink);
+  border-radius: 999px;
+  box-shadow: 0 12px 30px rgba(134, 239, 172, 0.25);
+}
+.rc-fab:hover {
+  background: var(--mint-hover);
+  transform: translateY(-2px);
+}
+
+/* Auth Screens (Login / Register / Forgot / Reset) */
+.rc-auth-box .rc-oauth-btn {
+  border-radius: 10px;
+  background: #0c100e;
+  border-color: var(--border-subtle);
+}
+.rc-auth-box .rc-oauth-btn:hover {
+  background: #131916;
+  border-color: rgba(134, 239, 172, 0.28);
+}
+.rc-auth-box .rc-oauth-discord {
+  background: rgba(88, 101, 242, 0.14);
+  border-color: rgba(88, 101, 242, 0.36);
+}
+.rc-auth-box .rc-oauth-discord:hover {
+  background: rgba(88, 101, 242, 0.24);
+  border-color: rgba(88, 101, 242, 0.6);
+}
