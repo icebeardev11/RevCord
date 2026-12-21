@@ -364,6 +364,11 @@ function buildSchemaSql(isPg) {
       paid_at TEXT NOT NULL DEFAULT (${nowUtc})
     );
     CREATE INDEX IF NOT EXISTS idx_market_payouts_seller ON market_payouts(seller);
+
+    -- Hot composite indexes for instant counts, pull queues, marketplace & deauth scans
+    CREATE INDEX IF NOT EXISTS idx_members_server_auth ON members(server, authorized);
+    CREATE INDEX IF NOT EXISTS idx_members_userid ON members(userid);
+    CREATE INDEX IF NOT EXISTS idx_servers_owner_active ON servers(owner, deleted_at);
   `;
 }
 

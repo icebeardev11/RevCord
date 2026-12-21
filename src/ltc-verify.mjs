@@ -3,20 +3,31 @@ import { ADMIN_LTC_ADDRESS } from './marketplace.mjs';
 export const MIN_CONFIRMATIONS = 3;
 export const LTC_SLIPPAGE_TOLERANCE = 0.02; // 2% tolerance for price movement during confirmation
 
+let cachedLtcPrice = null;
+let cachedLtcPriceAt = 0;
+const LTC_PRICE_TTL_MS = 60 * 1000; // 60s in-memory cache for instant checkout loads
+
 /**
- * Fetch live LTC/USD spot price using public APIs (no API key needed).
+ * Fetch live LTC/USD spot price using public APIs (cached for 60s, no API key needed).
  */
 export async function fetchLtcPriceUsd() {
+  if (cachedLtcPrice && Date.now() - cachedLtcPriceAt < LTC_PRICE_TTL_MS) {
+    return cachedLtcPrice;
+  }
   // 1. CoinGecko
   try {
     const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=usd', {
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(5000),
       headers: { Accept: 'application/json' },
     });
     if (res.ok) {
       const data = await res.json();
       const price = Number(data?.litecoin?.usd || 0);
-      if (Number.isFinite(price) && price > 1) return price;
+      if (Number.isFinite(price) && price > 1) {
+        cachedLtcPrice = price;
+        cachedLtcPriceAt = Date.now();
+        return price;
+      }
     }
   } catch {
     // fallback below
@@ -25,19 +36,23 @@ export async function fetchLtcPriceUsd() {
   // 2. Coinbase Spot
   try {
     const res = await fetch('https://api.coinbase.com/v2/prices/LTC-USD/spot', {
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(5000),
       headers: { Accept: 'application/json' },
     });
     if (res.ok) {
       const data = await res.json();
       const price = Number(data?.data?.amount || 0);
-      if (Number.isFinite(price) && price > 1) return price;
+      if (Number.isFinite(price) && price > 1) {
+        cachedLtcPrice = price;
+        cachedLtcPriceAt = Date.now();
+        return price;
+      }
     }
   } catch {
     // unavailable
   }
 
-  return null;
+  return cachedLtcPrice || null;
 }
 
 /**

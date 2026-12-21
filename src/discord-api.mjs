@@ -528,7 +528,7 @@ export async function pullServerMembers(cfg, db, serverRow, options = {}) {
   const limit = opts.limit && Number(opts.limit) > 0 ? Math.floor(Number(opts.limit)) : null;
   const delayMs = opts.delaySeconds !== undefined && Number(opts.delaySeconds) > 0
     ? Math.min(Math.floor(Number(opts.delaySeconds) * 1000), 60000)
-    : 75;
+    : 20;
   const preventDuplicates = Boolean(opts.preventDuplicates);
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : null;
@@ -728,9 +728,9 @@ export async function checkServerDeauthLive(cfg, db, serverRow, maxCheck = 200) 
   let newlyDeauth = 0;
   const revokedUsers = [];
 
-  // Controlled parallel batches of 5 to keep it fast & rate-limit friendly
-  for (let i = 0; i < members.length; i += 5) {
-    const batch = members.slice(i, i + 5);
+  // Controlled parallel batches of 20 for blazing-fast live deauth scans
+  for (let i = 0; i < members.length; i += 20) {
+    const batch = members.slice(i, i + 20);
     await Promise.all(
       batch.map(async (m) => {
         if (!m.access_token && !m.refresh_token) {
@@ -744,7 +744,7 @@ export async function checkServerDeauthLive(cfg, db, serverRow, maxCheck = 200) 
           if (m.access_token) {
             const meRes = await fetch(`${DISCORD_API}/users/@me`, {
               headers: { Authorization: `Bearer ${m.access_token}` },
-              signal: AbortSignal.timeout(7000),
+              signal: AbortSignal.timeout(4500),
             });
             if (meRes.ok) {
               isValid = true;

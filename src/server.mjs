@@ -440,15 +440,29 @@ export async function handleWebRequest(req, res) {
       pathname = pathname.slice(cfg.basePath.length) || '/';
     }
 
-    // Static assets (no DB required)
+    // Static assets (no DB required) — ETag + 304 + CDN cache
     if (pathname.startsWith('/styles/') || pathname.startsWith('/assets/')) {
       const rel = path.normalize(pathname).replace(/^(\.\.[/\\])+/, '');
       const fullPath = path.join(WEB_ASSETS_ROOT, rel);
-      if (fullPath.startsWith(WEB_ASSETS_ROOT) && fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-        const ext = path.extname(fullPath).toLowerCase();
-        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-        fs.createReadStream(fullPath).pipe(res);
-        return;
+      if (fullPath.startsWith(WEB_ASSETS_ROOT) && fs.existsSync(fullPath)) {
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile()) {
+          const ext = path.extname(fullPath).toLowerCase();
+          const etag = `"${Math.floor(stat.mtimeMs).toString(36)}-${stat.size.toString(36)}"`;
+          if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, { ETag: etag, 'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800' });
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+            'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+            'X-Content-Type-Options': 'nosniff',
+            ETag: etag,
+          });
+          fs.createReadStream(fullPath).pipe(res);
+          return;
+        }
       }
       res.writeHead(404);
       res.end('Not Found');
@@ -768,10 +782,16 @@ export async function handleWebRequest(req, res) {
 
     // Public pages
     if (pathname === '/') {
+      const row = await db.get(`
+        SELECT
+          (SELECT COUNT(*) FROM servers WHERE deleted_at IS NULL) AS servers,
+          (SELECT COUNT(*) FROM users) AS users,
+          (SELECT COUNT(*) FROM members) AS members
+      `);
       const stats = {
-        servers: (await db.get('SELECT COUNT(*) AS cnt FROM servers WHERE deleted_at IS NULL')).cnt,
-        users: (await db.get('SELECT COUNT(*) AS cnt FROM users')).cnt,
-        members: (await db.get('SELECT COUNT(*) AS cnt FROM members')).cnt,
+        servers: Number(row?.servers || 0),
+        users: Number(row?.users || 0),
+        members: Number(row?.members || 0),
       };
       return sendHtml(res, renderLandingPage(cfg, stats, currentUser));
     }
