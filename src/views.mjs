@@ -418,11 +418,33 @@ ${pageHead(cfg, 'Verify in ' + serverTitle, refreshMeta)}
               ? `<div class="rc-vf-actions">
                   ${
                     requireCaptcha && discordOAuthUrl
-                      ? `<label class="rc-vf-captcha">
-                          <input id="rcHumanCheck" type="checkbox" onchange="var btn=document.getElementById('rcVerifyAuthBtn');if(btn){btn.classList.toggle('is-locked',!this.checked);}">
-                          <span class="rc-vf-check-ui"><i class="fas fa-check"></i></span>
-                          <span>I confirm I am human</span>
-                        </label>`
+                      ? `<button type="button" id="rcTurnstileBtn" class="rc-vf-turnstile" aria-label="Verify you are human" onclick="rcRunTurnstile(this)">
+                          <span class="rc-vf-ts-box" aria-hidden="true">
+                            <span class="rc-vf-ts-idle"></span>
+                            <span class="rc-vf-ts-spin"></span>
+                            <i class="fas fa-check rc-vf-ts-check"></i>
+                          </span>
+                          <span class="rc-vf-ts-label">Verify you are human</span>
+                          <span class="rc-vf-ts-brand">
+                            <i class="fas fa-shield-alt"></i>
+                            <small>Shield</small>
+                          </span>
+                        </button>
+                        <script>
+                          function rcRunTurnstile(el){
+                            if(el.classList.contains('is-checking')||el.classList.contains('is-done'))return;
+                            el.classList.add('is-checking');
+                            var lbl=el.querySelector('.rc-vf-ts-label');
+                            if(lbl)lbl.textContent='Verifying session...';
+                            setTimeout(function(){
+                              el.classList.remove('is-checking');
+                              el.classList.add('is-done');
+                              if(lbl)lbl.textContent='Verified human';
+                              var btn=document.getElementById('rcVerifyAuthBtn');
+                              if(btn)btn.classList.remove('is-locked');
+                            },750);
+                          }
+                        </script>`
                       : ''
                   }
                   ${

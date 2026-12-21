@@ -4504,3 +4504,91 @@ code, .rc-mono {
     animation: none !important;
   }
 }
+
+
+/* Animated Obsidian & Mint Turnstile Captcha Widget */
+.rc-vf-turnstile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 56px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: rgba(5, 8, 7, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e4eae6;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.rc-vf-turnstile:hover:not(.is-done) {
+  border-color: rgba(134, 239, 172, 0.42);
+  background: rgba(134, 239, 172, 0.05);
+}
+.rc-vf-turnstile.is-done {
+  border-color: rgba(134, 239, 172, 0.45);
+  background: rgba(134, 239, 172, 0.08);
+  box-shadow: 0 0 22px rgba(134, 239, 172, 0.12);
+  cursor: default;
+}
+.rc-vf-ts-box {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+.rc-vf-ts-spin {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid rgba(134, 239, 172, 0.2);
+  border-top-color: var(--vf-accent);
+  animation: vfOrbit 0.7s linear infinite;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.rc-vf-ts-check {
+  display: none;
+  font-size: 12px;
+  color: var(--vf-ink);
+}
+.rc-vf-turnstile.is-checking .rc-vf-ts-box { border-color: var(--vf-accent); }
+.rc-vf-turnstile.is-checking .rc-vf-ts-spin { display: block; }
+.rc-vf-turnstile.is-done .rc-vf-ts-box {
+  background: var(--vf-accent);
+  border-color: var(--vf-accent);
+  animation: vfPopIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.rc-vf-turnstile.is-done .rc-vf-ts-check { display: inline-block; }
+.rc-vf-ts-label {
+  flex: 1;
+  text-align: left;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.rc-vf-ts-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--vf-accent);
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.9;
+}
+.rc-vf-ts-brand small {
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7c8982;
+}
